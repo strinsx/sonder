@@ -1,0 +1,3 @@
+# Content idea cards show five fields with a fixed format vocabulary
+
+Each content idea card shows its content direction tag, a hook/title, a one-to-two sentence angle, a suggested format, and the platform it is shaped for. No full script or outline is generated in v1. The format is chosen from a fixed vocabulary (short video, carousel, single image, thread, long-form post, story, article) filtered to what the card's platform supports, keeping cards compact and scannable. We rejected title-only cards (the creator still has to figure out execution), full scripts (slow and costly to generate, overwhelming to swipe), free-form format labels (inconsistent wording), and dropping format entirely (less actionable).

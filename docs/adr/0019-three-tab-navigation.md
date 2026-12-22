@@ -1,0 +1,3 @@
+# Three tabs: Today, Journal, Analytics
+
+The app's main navigation is three tabs — Today (Start/deck, active commitment, Skip), Journal (daily outcomes), and Analytics (weekly quota progress, past-week history, per-direction published count) — with content directions, language, quota, and account behind Settings. This matches the product's three core jobs without giving content directions a dedicated tab they are rarely used for. We rejected a two-tab layout (folds analytics into the journal and muddies both), a four-tab layout with a Directions tab (extra surface for a rarely used screen), and a single-screen sheet-based layout (busiest home screen).

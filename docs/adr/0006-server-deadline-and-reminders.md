@@ -1,0 +1,3 @@
+# Server-authoritative deadline with two push reminders
+
+When an idea is locked, the deadline is the next local midnight converted to an absolute timestamp and stored server-side; travel does not move an active deadline, while future decks and deadlines use the device's current local timezone. The server owns the timer so closing the PWA cannot pause or dodge it, and web push sends one reminder when the commitment starts and one about three hours before local midnight if the commitment is still unresolved; both cancel when the commitment closes. We rejected client-only timers (unreliable and gameable), following local midnight while traveling (timezone-gaming), and a fixed home timezone (wrong day boundaries while traveling).

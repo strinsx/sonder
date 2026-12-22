@@ -1,0 +1,3 @@
+# Supabase as the backend platform
+
+Sonder uses Supabase for Postgres, Google OAuth through Supabase Auth, Row Level Security, `pgvector` for idea embeddings, and scheduled functions/cron for midnight finalization and push reminders. One free-tier platform covers the server-side needs without wiring separate auth, database, vector, and scheduler services. We rejected Neon + Auth.js + Vercel Cron (more portable but more moving parts), Firebase (weaker fit for relational journal/analytics and vector similarity), and Turso/SQLite + custom auth (too much custom OAuth, cron, and vector work). The domain layer stays ordinary Postgres so a later move is not a rewrite.
