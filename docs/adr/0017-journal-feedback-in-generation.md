@@ -1,0 +1,3 @@
+# Generation uses a light feedback signal from the journal
+
+In addition to the onboarding answers, approved content directions, language, platforms, and goal, the generation prompt includes a compact summary of recent journal outcomes (roughly the last 10 published and rejected idea titles and their directions) so new ideas lean toward what the creator actually acts on. This is prompt-level feedback only, not a statistical model; the anti-repetition guard still prevents repeats. We rejected no learning in v1 (discovery feels static), direction-level weighting (can starve directions still being explored), and a full preference profile (complexity and echo-chamber risk).

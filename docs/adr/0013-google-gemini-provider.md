@@ -1,0 +1,3 @@
+# Google Gemini as the LLM provider
+
+Content directions, idea cards, and replacement ideas are generated with Google Gemini through a provider-agnostic layer, with the model ID configured by environment variable. The default model is `gemini-3.5-flash-lite`, chosen for free-tier access and high-volume, low-cost card generation; Google's model list has no text model named "Gemini 3.8 Flash-Lite" (only a TTS variant), so the Flash-Lite class stable model is used and the ID stays swappable. We rejected a single-provider SDK integration (switching models later would touch generation code), self-hosted models (extra ops, weaker structured output), and a separate embeddings provider (the dedupe guard uses Gemini `gemini-embedding-001` with the same API key).

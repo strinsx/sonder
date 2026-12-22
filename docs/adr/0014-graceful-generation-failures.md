@@ -1,0 +1,3 @@
+# Graceful failure on Gemini limits and errors
+
+Generation failures are handled with retries and explicit retry states rather than a fallback provider: the server retries transient Gemini errors (rate limits, timeouts) with backoff; if Start generation still fails, the deck screen shows an error with a Retry action and no partial deck; if a Reject replacement fails, the current idea stays locked with a toast and the deadline is untouched. When the free-tier quota is exhausted, the creator simply cannot generate until it resets or a paid key is configured. We rejected paid-tier overflow prompts and a secondary-provider fallback (extra key, duplicated prompts, cost) for v1; both can be added later without changing the domain model.
