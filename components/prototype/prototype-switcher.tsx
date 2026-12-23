@@ -12,6 +12,11 @@ type PrototypeSwitcherProps = {
   variants: readonly PrototypeVariant[];
   current: string;
   onCycle: (direction: -1 | 1) => void;
+  eyebrow?: string;
+  /** Set false when arrow keys already drive something inside the prototype. */
+  enableKeyboard?: boolean;
+  /** Override the trailing instruction shown in the pill. */
+  hint?: string;
 };
 
 /**
@@ -24,11 +29,30 @@ export function PrototypeSwitcher(props: PrototypeSwitcherProps) {
   return <SwitcherInner {...props} />;
 }
 
-function SwitcherInner({ variants, current, onCycle }: PrototypeSwitcherProps) {
+function SwitcherInner({
+  variants,
+  current,
+  onCycle,
+  eyebrow = "Prototype",
+  enableKeyboard = true,
+  hint = "← → to flip",
+}: PrototypeSwitcherProps) {
   useEffect(() => {
+    if (!enableKeyboard) return;
+
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      // A modal owns the keyboard while it is open. In the idea catalog the
+      // arrow keys belong to Swipe Navigation, not to the outer switcher.
+      if (
+        document.querySelector(
+          '[data-slot="dialog-content"][data-state="open"]',
+        )
+      ) {
+        return;
+      }
 
       const target = event.target as HTMLElement | null;
       if (
@@ -47,7 +71,7 @@ function SwitcherInner({ variants, current, onCycle }: PrototypeSwitcherProps) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onCycle]);
+  }, [enableKeyboard, onCycle]);
 
   const active = variants.find((variant) => variant.key === current) ?? variants[0];
 
@@ -68,7 +92,7 @@ function SwitcherInner({ variants, current, onCycle }: PrototypeSwitcherProps) {
 
       <div className="min-w-[178px] px-2 text-center leading-tight sm:min-w-[210px]">
         <div className="text-[10px] font-medium uppercase tracking-[0.2em] text-white/45">
-          Prototype · ← → to flip
+          {eyebrow} · {hint}
         </div>
         <div className="mt-0.5 text-[13px] font-medium">
           <span className="text-[#f0a078]">{active.key}</span>

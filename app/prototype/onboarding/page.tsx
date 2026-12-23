@@ -2,10 +2,14 @@ import { Suspense } from "react";
 import OnboardingPrototype from "./_components/onboarding-prototype";
 
 // Prototype: three onboarding user-flow variants, switchable via ?variant=A|B|C.
+// Variant B also owns a chained settings prototype: ?variant=B&settings=A|B|C.
 // Sub-shape B (throwaway top-level route) because onboarding has no real page yet.
 
 type OnboardingPrototypePageProps = {
-  searchParams: Promise<{ variant?: string | string[] }>;
+  searchParams: Promise<{
+    variant?: string | string[];
+    settings?: string | string[];
+  }>;
 };
 
 export default function OnboardingPrototypePage({
@@ -21,9 +25,12 @@ export default function OnboardingPrototypePage({
 async function PrototypeFromSearchParams({
   searchParams,
 }: OnboardingPrototypePageProps) {
-  const { variant } = await searchParams;
+  const { variant, settings } = await searchParams;
   const resolved = Array.isArray(variant) ? variant[0] : variant;
-  return <OnboardingPrototype variant={resolved} />;
+  const resolvedSettings = Array.isArray(settings) ? settings[0] : settings;
+  return (
+    <OnboardingPrototype variant={resolved} settings={resolvedSettings} />
+  );
 }
 
 function PrototypeLoading() {

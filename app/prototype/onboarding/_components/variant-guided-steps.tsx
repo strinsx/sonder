@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  BarChart3,
   BookOpen,
   Check,
   LoaderCircle,
@@ -17,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ContentCatalogDialog } from "./content-catalog-dialog";
 import {
   GOALS,
   LANGUAGES,
@@ -53,7 +53,7 @@ type Step =
   | "quota"
   | "done";
 
-type Tab = "today" | "journal" | "analytics" | "settings";
+type Tab = "today" | "journal" | "settings";
 
 const FLOW_STEPS: Step[] = [
   "language",
@@ -85,7 +85,6 @@ const TAB_ITEMS: {
 }[] = [
   { id: "today", label: "Today", icon: Sun },
   { id: "journal", label: "Journal", icon: BookOpen },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -941,6 +940,7 @@ function TodayFrame({
   const todayIndex = (new Date().getDay() + 6) % 7;
   const weekdays = ["M", "T", "W", "T", "F", "S", "S"];
   const firstDirection = directions[0]?.name ?? SAMPLE_IDEA.directionName;
+  const [catalogOpen, setCatalogOpen] = useState(false);
 
   return (
     <section className="flex min-h-[calc(100dvh-9rem)] w-full flex-col overflow-hidden rounded-[32px] border border-[#dfd4c4] bg-[#fbf8f2] shadow-[0_30px_80px_rgba(73,53,35,0.16)] sm:min-h-[720px]">
@@ -1115,14 +1115,34 @@ function TodayFrame({
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setCatalogOpen(true)}
+              className="group mt-4 flex w-full items-center gap-3 rounded-2xl border border-[#e4d9cb] bg-white/70 p-4 text-left transition-colors hover:border-[#c9b7a3] hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b45f3c]/35"
+            >
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#f3ebe1] text-[#b45f3c]">
+                <Sparkles className="size-4" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">
+                  Browse today’s idea catalog
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-[#7c7267]">
+                  Open the full-screen swipe deck. Sonder takes a moment to
+                  shape the ideas first.
+                </span>
+              </span>
+              <ArrowRight className="size-4 shrink-0 text-[#9a8f82] transition-transform group-hover:translate-x-0.5" />
+            </button>
           </div>
         )}
 
-        {tab !== "today" && <TabPlaceholder tab={tab} quota={quota} />}
+        {tab !== "today" && <TabPlaceholder tab={tab} />}
       </div>
 
       <nav
-        className="grid grid-cols-4 border-t border-[#ece3d8] bg-[#fbf8f2] px-2 py-2"
+        className="grid grid-cols-3 border-t border-[#ece3d8] bg-[#fbf8f2] px-2 py-2"
         aria-label="Primary"
       >
         {TAB_ITEMS.map((item) => {
@@ -1147,21 +1167,22 @@ function TodayFrame({
           );
         })}
       </nav>
+      <ContentCatalogDialog
+        open={catalogOpen}
+        onOpenChange={setCatalogOpen}
+        directions={directions}
+        defaultVariant="A"
+      />
     </section>
   );
 }
 
-function TabPlaceholder({ tab, quota }: { tab: Exclude<Tab, "today">; quota: number }) {
+function TabPlaceholder({ tab }: { tab: Exclude<Tab, "today"> }) {
   const copy = {
     journal: {
       icon: BookOpen,
       title: "Content Journal",
       body: "Your first Published, Skipped, or Missed day will land here once you start using Today.",
-    },
-    analytics: {
-      icon: BarChart3,
-      title: "Analytics",
-      body: `This week: 0 of ${quota} pieces published. Past weeks and per-direction counts will show up as you publish.`,
     },
     settings: {
       icon: Settings,

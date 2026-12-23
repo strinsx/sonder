@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
-  BarChart3,
   BookOpen,
   Check,
   CheckCircle2,
@@ -15,11 +14,17 @@ import {
   RotateCcw,
   Settings,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Dock from "@/components/ui/dock";
+import { Area, AreaChart } from "@/components/charts/area-chart";
+import { AreaChartLoading } from "@/components/charts/area-chart-loading";
+import { Grid } from "@/components/charts/grid";
+import { ChartTooltip } from "@/components/charts/tooltip";
+import { XAxis } from "@/components/charts/x-axis";
 import {
   Avatar,
   AvatarFallback,
@@ -37,7 +42,6 @@ import {
   Q5_PROMPT,
   QUESTIONS,
   SAMPLE_CREATOR,
-  SAMPLE_IDEA,
   type Answers,
   type Direction,
   directionsAreValid,
@@ -47,14 +51,22 @@ import {
   quotaReason,
   sampleAnswers,
   sampleDirections,
+  sampleUploads,
   suggestedQuota,
   todayLabel,
 } from "./data";
+import {
+  SettingsVariantContent,
+  type SettingsState,
+  type SettingsVariantKey,
+} from "./settings-variants";
+import { PlatformIcon } from "./platform-icon";
+import { ContentCatalogDialog } from "./content-catalog-dialog";
 
 // Variant B — "Living brief": one progressive document with a persistent
 // section rail. Questions are answered all at once; later sections unlock inline.
 
-type Tab = "today" | "journal" | "analytics" | "settings";
+type Tab = "today" | "journal" | "settings";
 
 const DARK_BUTTON =
   "inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#1f1d1a] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#34312c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f1d1a]/30 focus-visible:ring-offset-2 focus-visible:ring-offset-[#fbfaf7] disabled:cursor-not-allowed disabled:opacity-35";
@@ -63,6 +75,16 @@ const FIELD =
   "w-full rounded-lg border border-[#dcd7cd] bg-white px-3.5 py-2.5 text-[15px] leading-relaxed text-[#1f1d1a] placeholder:text-[#a39d92] outline-none transition-colors focus:border-[#c96b43] focus:ring-4 focus:ring-[#c96b43]/10";
 
 const TOPBAR = "sticky top-0 z-30 border-b border-[#dfdbd2] bg-[#f5f3ee]/95 backdrop-blur";
+
+// One series per Content Direction. The pale chart-3/4/5 tokens are mixed with
+// the foreground so strokes, value labels, and legend dots stay legible.
+const DIRECTION_COLORS = [
+  "var(--chart-line-primary)",
+  "var(--chart-line-secondary)",
+  "color-mix(in oklab, var(--chart-3) 55%, var(--foreground))",
+  "color-mix(in oklab, var(--chart-4) 60%, var(--foreground))",
+  "color-mix(in oklab, var(--chart-5) 55%, var(--foreground))",
+];
 
 function scrollToSection(id: string) {
   window.setTimeout(() => {
@@ -73,7 +95,15 @@ function scrollToSection(id: string) {
   }, 60);
 }
 
-export function VariantLivingBrief() {
+export function VariantLivingBrief({
+  settingsVariant = null,
+  onOpenSettings,
+  onLeaveSettings,
+}: {
+  settingsVariant?: SettingsVariantKey | null;
+  onOpenSettings?: () => void;
+  onLeaveSettings?: () => void;
+} = {}) {
   const router = useRouter();
   const [language, setLanguage] = useState("match");
   const [answers, setAnswers] = useState<Answers>(() => sampleAnswers());
@@ -85,7 +115,7 @@ export function VariantLivingBrief() {
   const [approved, setApproved] = useState(false);
   const [quota, setQuota] = useState<number | null>(null);
   const [quotaTouched, setQuotaTouched] = useState(false);
-  const [completed, setCompleted] = useState(false);
+  const [completed, setCompleted] = useState(settingsVariant !== null);
 
   const questionsComplete = isQuestionsComplete(answers);
   const suggestion = suggestedQuota(answers);
@@ -114,6 +144,7 @@ export function VariantLivingBrief() {
     setQuota(null);
     setQuotaTouched(false);
     setCompleted(false);
+    if (settingsVariant !== null) onLeaveSettings?.();
     window.scrollTo({ top: 0 });
   }
 
@@ -186,6 +217,9 @@ export function VariantLivingBrief() {
         quota={selectedQuota}
         language={language}
         platforms={platforms}
+        settingsVariant={settingsVariant}
+        onOpenSettings={onOpenSettings}
+        onLeaveSettings={onLeaveSettings}
         onReplay={resetFlow}
         onLogout={logOut}
       />
@@ -498,14 +532,28 @@ export function VariantLivingBrief() {
                                   }))
                                 }
                                 className={cn(
-                                  "inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96b43]/35",
+                                  "group relative grid size-10 place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c96b43]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f8f6f1]",
                                   selected
                                     ? "border-[#1f1d1a] bg-[#1f1d1a] text-white"
-                                    : "border-[#d8d3c9] bg-white text-[#4f4a43] hover:border-[#b8b1a5]",
+                                    : "border-[#d8d3c9] bg-white text-[#4f4a43] hover:border-[#b8b1a5] hover:text-[#1f1d1a]",
                                 )}
                               >
-                                {selected && <Check className="size-3" />}
-                                {platform}
+                                <PlatformIcon platform={platform} className="size-[18px]" />
+                                <span className="sr-only">{platform}</span>
+                                <span
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute -top-8 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#1f1d1a] px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                                >
+                                  {platform}
+                                </span>
+                                {selected && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute -right-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-[#c96b43] text-white ring-2 ring-[#f8f6f1]"
+                                  >
+                                    <Check className="size-2.5" />
+                                  </span>
+                                )}
                               </button>
                             );
                           })}
@@ -1082,7 +1130,6 @@ function SectionHeader({
 const NAV_ITEMS: { id: Tab; label: string; icon: typeof Sun }[] = [
   { id: "today", label: "Today", icon: Sun },
   { id: "journal", label: "Journal", icon: BookOpen },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -1091,6 +1138,9 @@ function TodayWorkspace({
   quota,
   language,
   platforms,
+  settingsVariant,
+  onOpenSettings,
+  onLeaveSettings,
   onReplay,
   onLogout,
 }: {
@@ -1098,27 +1148,61 @@ function TodayWorkspace({
   quota: number;
   language: string;
   platforms: string[];
+  settingsVariant: SettingsVariantKey | null;
+  onOpenSettings?: () => void;
+  onLeaveSettings?: () => void;
   onReplay: () => void;
   onLogout: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("today");
+  const settingsOpen = settingsVariant !== null;
+  const [tab, setTab] = useState<Tab>(settingsOpen ? "settings" : "today");
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [lastSettingsOpen, setLastSettingsOpen] = useState(settingsOpen);
   const [installed, setInstalled] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [started, setStarted] = useState(false);
+  const [settingsState, setSettingsState] = useState<SettingsState>(() => ({
+    directions,
+    quota,
+    language,
+    reminders: true,
+    installed: false,
+  }));
+  const [uploadsLoading, setUploadsLoading] = useState(true);
+  const uploadChartData = useMemo(
+    () => sampleUploads(directions.length),
+    [directions.length],
+  );
 
   useEffect(() => {
-    if (!starting) return;
-    const timer = window.setTimeout(() => {
-      setStarting(false);
-      setStarted(true);
-    }, 800);
+    if (!uploadsLoading) return;
+    const timer = window.setTimeout(() => setUploadsLoading(false), 1400);
     return () => window.clearTimeout(timer);
-  }, [starting]);
+  }, [uploadsLoading]);
+
+  // Keep the active tab in step with the URL-owned settings chain when the
+  // user enters Settings, leaves it, or navigates with back/forward.
+  if (settingsOpen !== lastSettingsOpen) {
+    setLastSettingsOpen(settingsOpen);
+    if (settingsOpen) {
+      setTab("settings");
+    } else if (tab === "settings") {
+      setTab("today");
+    }
+  }
+
+  function updateSettings(patch: Partial<SettingsState>) {
+    if (patch.installed) setInstalled(true);
+    setSettingsState((current) => ({ ...current, ...patch }));
+  }
+
+  function handleTabChange(next: Tab) {
+    setTab(next);
+    if (next === "settings" && !settingsOpen) onOpenSettings?.();
+    if (next !== "settings" && settingsOpen) onLeaveSettings?.();
+  }
 
   const todayIndex = (new Date().getDay() + 6) % 7;
   const weekdays = ["M", "T", "W", "T", "F", "S", "S"];
-  const firstDirection = directions[0]?.name ?? SAMPLE_IDEA.directionName;
   const tabLabel =
     NAV_ITEMS.find((item) => item.id === tab)?.label ?? "Today";
 
@@ -1134,22 +1218,17 @@ function TodayWorkspace({
         <main className="mx-auto w-full max-w-5xl px-5 py-7 sm:px-8 lg:px-10 lg:py-9">
           {tab === "today" && (
             <>
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#8a857b]">
-                    {todayLabel()}
-                  </p>
-                  <h1 className="mt-1.5 text-2xl font-semibold tracking-[-0.03em] sm:text-3xl">
-                    Welcome back, {SAMPLE_CREATOR.firstName}.
-                  </h1>
-                  <p className="mt-1.5 text-sm leading-relaxed text-[#6b665d]">
-                    Your brief is set. Start today&apos;s Deck when you&apos;re
-                    ready.
-                  </p>
-                </div>
-                <span className="rounded-full border border-[#d6e0cf] bg-[#f1f5ee] px-3 py-1 text-[11px] font-medium text-[#4f6248]">
-                  Onboarding complete
-                </span>
+              <div>
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#8a857b]">
+                  {todayLabel()}
+                </p>
+                <h1 className="mt-1.5 text-2xl font-semibold tracking-[-0.03em] sm:text-3xl">
+                  Welcome back, {SAMPLE_CREATOR.firstName}.
+                </h1>
+                <p className="mt-1.5 text-sm leading-relaxed text-[#6b665d]">
+                  Your brief is set. Start today&apos;s Deck when you&apos;re
+                  ready.
+                </p>
               </div>
 
               {!installed && !installDismissed && (
@@ -1239,74 +1318,96 @@ function TodayWorkspace({
                   </section>
 
                   <section className="rounded-xl border border-[#dcd7cd] bg-white p-5">
-                    {!started ? (
-                      <>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
                         <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#c96b43]">
-                          Today&apos;s Deck
+                          Uploads · Last 30 days
                         </p>
                         <h2 className="mt-1.5 text-xl font-semibold tracking-[-0.025em]">
-                          Start with one idea worth making.
+                          Contents uploaded by Content Direction
                         </h2>
                         <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-[#6b665d]">
-                          Up to 20 Content Ideas shaped to your{" "}
-                          {directions.length} Content Directions, spread across
-                          your platforms and written in{" "}
-                          {effectiveLanguage(language)}.
-                        </p>
-                        <div className="mt-4 flex flex-wrap items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => setStarting(true)}
-                            disabled={starting}
-                            className={DARK_BUTTON}
-                          >
-                            {starting ? (
-                              <>
-                                <LoaderCircle className="size-4 animate-spin" />
-                                Generating today&apos;s Deck…
-                              </>
-                            ) : (
-                              <>
-                                Start today&apos;s Deck
-                                <ArrowRight className="size-4" />
-                              </>
-                            )}
-                          </button>
-                          <span className="text-[11px] text-[#8a857b]">
-                            Cached for today · expires at local midnight
-                          </span>
-                        </div>
-                      </>
-                    ) : (
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#c96b43]">
-                            Deck preview · 1 of up to 20
-                          </p>
-                          <span className="rounded-full border border-[#dcd7cd] px-2.5 py-1 text-[10px] font-medium text-[#625d54]">
-                            {SAMPLE_IDEA.platform}
-                          </span>
-                        </div>
-                        <h2 className="mt-3 text-xl font-semibold leading-snug tracking-[-0.02em]">
-                          {SAMPLE_IDEA.hook}
-                        </h2>
-                        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#6b665d]">
-                          {SAMPLE_IDEA.angle}
-                        </p>
-                        <div className="mt-4 flex flex-wrap gap-2">
-                          <span className="rounded-full bg-[#fbf1eb] px-3 py-1 text-[11px] font-medium text-[#a65030]">
-                            {firstDirection}
-                          </span>
-                          <span className="rounded-full bg-[#f0ece4] px-3 py-1 text-[11px] font-medium text-[#625d54]">
-                            {SAMPLE_IDEA.format}
-                          </span>
-                        </div>
-                        <p className="mt-4 text-[11px] leading-relaxed text-[#8a857b]">
-                          Prototype preview: the full Deck, Swipe Navigation,
-                          and Lock come next.
+                          Cumulative uploads across your {directions.length}{" "}
+                          Content Directions. Hover any day to see each
+                          direction&apos;s total.
                         </p>
                       </div>
-                    )}
+                      <span className="shrink-0 rounded-full border border-[#dcd7cd] px-2.5 py-1 text-[10px] font-medium text-[#625d54]">
+                        Sample data
+                      </span>
+                    </div>
+
+                    <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+                      {directions.map((direction, index) => (
+                        <li
+                          key={direction.id}
+                          className="flex items-center gap-1.5 text-[11px] font-medium text-[#625d54]"
+                        >
+                          <span
+                            className="size-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor:
+                                DIRECTION_COLORS[
+                                  index % DIRECTION_COLORS.length
+                                ],
+                            }}
+                            aria-hidden="true"
+                          />
+                          {direction.name || `Content Direction ${index + 1}`}
+                        </li>
+                      ))}
+                    </ul>
+
+                    <div className="mt-2">
+                      {uploadsLoading ? (
+                        <AreaChartLoading
+                          loadingStyle="sweep"
+                          label="Loading uploads…"
+                        />
+                      ) : (
+                        <AreaChart data={uploadChartData}>
+                          <Grid horizontal />
+                          {directions.map((direction, index) => (
+                            <Area
+                              key={direction.id}
+                              dataKey={`direction-${index}`}
+                              fill={
+                                DIRECTION_COLORS[
+                                  index % DIRECTION_COLORS.length
+                                ]
+                              }
+                              showValue
+                              valueLabelMaxCount={5}
+                            />
+                          ))}
+                          <XAxis />
+                          <ChartTooltip
+                            rows={(point) =>
+                              directions.flatMap((direction, index) => {
+                                const value = point[`direction-${index}`];
+                                if (typeof value !== "number") return [];
+                                return [
+                                  {
+                                    color:
+                                      DIRECTION_COLORS[
+                                        index % DIRECTION_COLORS.length
+                                      ],
+                                    label:
+                                      direction.name ||
+                                      `Content Direction ${index + 1}`,
+                                    value,
+                                  },
+                                ];
+                              })
+                            }
+                          />
+                        </AreaChart>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[#8a857b]">
+                      Prototype preview: totals are sample data for how many
+                      contents have been uploaded in each direction.
+                    </p>
                   </section>
                 </div>
 
@@ -1348,12 +1449,40 @@ function TodayWorkspace({
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="shrink-0 text-[#7a756c]">Platforms</dt>
-                        <dd className="text-right font-medium">
-                          {platforms.join(", ")}
+                        <dd className="flex flex-wrap justify-end gap-1.5">
+                          {platforms.map((platform) => (
+                            <span
+                              key={platform}
+                              role="img"
+                              aria-label={platform}
+                              title={platform}
+                              className="grid size-6 place-items-center rounded-md bg-[#f3f0e9] text-[#4f4a43] ring-1 ring-[#e1ddd4]"
+                            >
+                              <PlatformIcon platform={platform} className="size-3.5" />
+                            </span>
+                          ))}
                         </dd>
                       </div>
                     </dl>
                   </section>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogOpen(true)}
+                    className="group flex w-full items-center gap-3 rounded-xl bg-[#1f1d1a] p-4 text-left text-white transition-colors hover:bg-[#34312c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f1d1a]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-[#fbfaf7]"
+                  >
+                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-white/10 text-[#f0a078]">
+                      <Sparkles className="size-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-semibold">
+                        Browse today’s ideas
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-relaxed text-white/55">
+                        Open a focused, full-screen catalog of Content Ideas.
+                      </span>
+                    </span>
+                    <ArrowRight className="size-4 shrink-0 text-white/55 transition-transform group-hover:translate-x-0.5" />
+                  </button>
                 </aside>
               </div>
             </>
@@ -1368,67 +1497,23 @@ function TodayWorkspace({
             />
           )}
 
-          {tab === "analytics" && (
-            <WorkspacePlaceholder
-              icon={<BarChart3 className="size-5" />}
-              eyebrow="Analytics"
-              title="0 of quota pieces published this week."
-              body={`You committed to ${quota} ${quota === 1 ? "piece" : "pieces"} per week. Past-week history and per-direction Published counts will build up as you go.`}
-            />
-          )}
-
           {tab === "settings" && (
-            <div>
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#8a857b]">
-                Settings
-              </p>
-              <h1 className="mt-1.5 text-2xl font-semibold tracking-[-0.03em]">
-                Your Sonder setup.
-              </h1>
-              <div className="mt-5 max-w-2xl divide-y divide-[#e7e2d9] overflow-hidden rounded-xl border border-[#dcd7cd] bg-white text-sm">
-                {[
-                  {
-                    label: "Content Directions",
-                    value: `${directions.length} active`,
-                    hint: "Refresh reopens your pre-filled questions and proposes a new set.",
-                  },
-                  {
-                    label: "Language",
-                    value: effectiveLanguage(language),
-                    hint: language === "match" ? "Matching your answers" : "Explicit override",
-                  },
-                  {
-                    label: "Weekly Quota",
-                    value: `${quota} ${quota === 1 ? "piece" : "pieces"} / week`,
-                    hint: "Edits apply to the current Monday–Sunday week.",
-                  },
-                  {
-                    label: "Account",
-                    value: SAMPLE_CREATOR.email,
-                    hint: "Signed in with Google.",
-                  },
-                ].map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5"
-                  >
-                    <div>
-                      <p className="text-xs font-semibold">{row.label}</p>
-                      <p className="mt-0.5 text-[11px] text-[#7a756c]">
-                        {row.hint}
-                      </p>
-                    </div>
-                    <span className="text-xs font-medium text-[#1f1d1a]">
-                      {row.value}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <SettingsVariantContent
+              variant={settingsVariant ?? "A"}
+              settings={settingsState}
+              onChange={updateSettings}
+              onLogout={onLogout}
+            />
           )}
         </main>
       </div>
-      <WorkspaceDock tab={tab} onTabChange={setTab} />
+      <WorkspaceDock tab={tab} onTabChange={handleTabChange} />
+      <ContentCatalogDialog
+        open={catalogOpen}
+        onOpenChange={setCatalogOpen}
+        directions={directions}
+        defaultVariant="B"
+      />
     </div>
   );
 }

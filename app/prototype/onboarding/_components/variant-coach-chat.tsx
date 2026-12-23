@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   ArrowRight,
-  BarChart3,
   BookOpen,
   Check,
   LoaderCircle,
@@ -23,6 +22,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ContentCatalogDialog } from "./content-catalog-dialog";
 import {
   GOALS,
   LANGUAGES,
@@ -57,7 +57,7 @@ type Phase =
   | "quota"
   | "done";
 
-type Tab = "today" | "journal" | "analytics" | "settings";
+type Tab = "today" | "journal" | "settings";
 
 const PAGE_BG =
   "min-h-dvh bg-[#141118] bg-[radial-gradient(ellipse_at_top,_rgba(228,133,92,0.16),_transparent_55%)] text-[#f5efe6]";
@@ -921,6 +921,7 @@ function CoachToday({
   onReplay: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("today");
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [installed, setInstalled] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -960,7 +961,6 @@ function CoachToday({
                 [
                   { id: "today", label: "Today" },
                   { id: "journal", label: "Journal" },
-                  { id: "analytics", label: "Analytics" },
                 ] as const
               ).map((item) => (
                 <button
@@ -1189,6 +1189,26 @@ function CoachToday({
                     ))}
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setCatalogOpen(true)}
+                  className="group mt-4 flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.045] p-4 text-left transition-colors hover:border-[#e4855c]/35 hover:bg-white/[0.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e4855c]/50"
+                >
+                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[#e4855c]/15 text-[#f0a078]">
+                    <Sparkles className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-[#fbf7f0]">
+                      Browse today’s idea catalog
+                    </span>
+                    <span className="mt-0.5 block text-[11px] leading-relaxed text-white/50">
+                      Open the full-screen swipe deck. Sonder takes a moment to
+                      shape the ideas first.
+                    </span>
+                  </span>
+                  <ArrowRight className="size-4 shrink-0 text-white/40 transition-transform group-hover:translate-x-0.5" />
+                </button>
               </>
             )}
 
@@ -1198,15 +1218,6 @@ function CoachToday({
                 eyebrow="Journal"
                 title="No days in your Content Journal yet."
                 body="Published, Skipped, and Missed days will land here with the locked Content Idea and its Content Direction. Rejections will attach as events, not outcomes."
-              />
-            )}
-
-            {tab === "analytics" && (
-              <CoachPlaceholder
-                icon={<BarChart3 className="size-5" />}
-                eyebrow="Analytics"
-                title="0 of quota pieces published this week."
-                body={`You committed to ${quota} ${quota === 1 ? "piece" : "pieces"} per week. Past-week history and per-direction counts will build up as you publish.`}
               />
             )}
 
@@ -1253,6 +1264,12 @@ function CoachToday({
           </div>
         </div>
       </section>
+      <ContentCatalogDialog
+        open={catalogOpen}
+        onOpenChange={setCatalogOpen}
+        directions={directions}
+        defaultVariant="C"
+      />
     </main>
   );
 }

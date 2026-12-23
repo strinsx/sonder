@@ -256,6 +256,41 @@ export function directionsAreValid(directions: Direction[]) {
   );
 }
 
+// Cumulative uploads shown in the post-onboarding Today workspace chart.
+// Indexed by Content Direction order; extra directions fall back to the last tier.
+export const UPLOAD_TOTALS = [24, 19, 15, 12, 9];
+
+export function sampleUploads(directionCount: number): Record<string, unknown>[] {
+  const dayCount = 30;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const series = Array.from({ length: directionCount }, (_, directionIndex) => {
+    const total =
+      UPLOAD_TOTALS[directionIndex] ?? UPLOAD_TOTALS[UPLOAD_TOTALS.length - 1];
+    const weights = Array.from({ length: dayCount }, (_, day) => {
+      const seed = directionIndex * 1.7 + day * 0.9;
+      return 0.55 + 0.45 * Math.abs(Math.sin(seed + 0.8));
+    });
+    const weightSum = weights.reduce((sum, weight) => sum + weight, 0);
+    let running = 0;
+    return weights.map((weight) => {
+      running += weight;
+      return Math.min(total, Math.max(0, Math.round((running / weightSum) * total)));
+    });
+  });
+
+  return Array.from({ length: dayCount }, (_, dayIndex) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() - (dayCount - 1 - dayIndex));
+    const row: Record<string, unknown> = { date };
+    series.forEach((values, directionIndex) => {
+      row[`direction-${directionIndex}`] = values[dayIndex];
+    });
+    return row;
+  });
+}
+
 export function todayLabel() {
   return new Date().toLocaleDateString("en-US", {
     weekday: "long",
