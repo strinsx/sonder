@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-const PORT = 3108;
+const PORT = 3109;
 const BASE_URL = `http://localhost:${PORT}`;
 
 export default defineConfig({
@@ -27,12 +27,13 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npm run dev -- --hostname localhost --port ${PORT}`,
+    command: `npm run build && npm run start -- --port ${PORT}`,
     url: `${BASE_URL}/sign-in`,
-    timeout: 120_000,
+    timeout: 180_000,
     reuseExistingServer: false,
     env: {
       SONDER_LOCAL_MODE: "1",
+      SONDER_E2E_RESET: "1",
       NEXT_TELEMETRY_DISABLED: "1",
     },
   },
