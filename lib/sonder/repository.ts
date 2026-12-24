@@ -42,6 +42,12 @@ export interface SonderRepository {
     creatorId: string,
     localDay: string,
   ): Promise<Deck | null>;
+  getDeck(creatorId: string, deckId: string): Promise<Deck | null>;
+  updateDeckLastViewedIndex(
+    creatorId: string,
+    deckId: string,
+    lastViewedIndex: number,
+  ): Promise<Deck>;
   listIdeaCards(creatorId: string, deckId: string): Promise<IdeaCard[]>;
   /**
    * Persists a Deck and all of its Content Ideas atomically. If any card

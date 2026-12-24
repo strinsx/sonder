@@ -116,6 +116,26 @@ export class MemoryRepository implements SonderRepository {
     return null;
   }
 
+  async getDeck(creatorId: string, deckId: string): Promise<Deck | null> {
+    const deck = this.decks.get(deckId);
+    if (!deck || deck.creatorId !== creatorId) return null;
+    return clone(deck);
+  }
+
+  async updateDeckLastViewedIndex(
+    creatorId: string,
+    deckId: string,
+    lastViewedIndex: number,
+  ): Promise<Deck> {
+    const deck = this.decks.get(deckId);
+    if (!deck || deck.creatorId !== creatorId) {
+      throw new NotFoundError("Deck not found.");
+    }
+    const updated: Deck = { ...deck, lastViewedIndex };
+    this.decks.set(deckId, clone(updated));
+    return clone(updated);
+  }
+
   async listIdeaCards(
     creatorId: string,
     deckId: string,
