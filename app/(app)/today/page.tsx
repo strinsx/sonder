@@ -3,12 +3,16 @@ import { Sun } from "lucide-react";
 
 import { PageIntro } from "@/components/sonder/page-intro";
 import { PlaceholderPanel } from "@/components/sonder/placeholder-panel";
+import { requireOnboardedProfile } from "@/lib/auth";
 
 export const metadata: Metadata = {
   title: "Today",
 };
 
-export default function TodayPage() {
+export const instant = false;
+
+export default async function TodayPage() {
+  await requireOnboardedProfile();
   return (
     <>
       <PageIntro

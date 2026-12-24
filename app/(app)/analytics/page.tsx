@@ -3,12 +3,16 @@ import { BarChart3 } from "lucide-react";
 
 import { PageIntro } from "@/components/sonder/page-intro";
 import { PlaceholderPanel } from "@/components/sonder/placeholder-panel";
+import { requireOnboardedProfile } from "@/lib/auth";
 
 export const metadata: Metadata = {
   title: "Analytics",
 };
 
-export default function AnalyticsPage() {
+export const instant = false;
+
+export default async function AnalyticsPage() {
+  await requireOnboardedProfile();
   return (
     <>
       <PageIntro
