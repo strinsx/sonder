@@ -1,8 +1,13 @@
-import type {
-  ContentProvider,
-  DirectionProposalInput,
+import {
+  suggestDeterministicWeeklyQuota,
+  type ContentProvider,
+  type DirectionProposalInput,
+  type WeeklyQuotaSuggestionInput,
 } from "./providers";
-import type { ContentDirectionDraft } from "./types";
+import type {
+  ContentDirectionDraft,
+  WeeklyQuotaSuggestion,
+} from "./types";
 
 export type FakeProviderResponse =
   | ContentDirectionDraft[]
@@ -10,6 +15,13 @@ export type FakeProviderResponse =
   | ((
       input: DirectionProposalInput,
     ) => ContentDirectionDraft[] | Promise<ContentDirectionDraft[]>);
+
+export type FakeQuotaProviderResponse =
+  | WeeklyQuotaSuggestion
+  | Error
+  | ((
+      input: WeeklyQuotaSuggestionInput,
+    ) => WeeklyQuotaSuggestion | Promise<WeeklyQuotaSuggestion>);
 
 const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
   {
@@ -37,10 +49,18 @@ const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
  */
 export class FakeContentProvider implements ContentProvider {
   readonly calls: DirectionProposalInput[] = [];
+  readonly quotaCalls: WeeklyQuotaSuggestionInput[] = [];
   private readonly responses: FakeProviderResponse[];
+  private readonly quotaResponses: FakeQuotaProviderResponse[];
 
-  constructor(options: { responses?: FakeProviderResponse[] } = {}) {
+  constructor(
+    options: {
+      responses?: FakeProviderResponse[];
+      quotaResponses?: FakeQuotaProviderResponse[];
+    } = {},
+  ) {
     this.responses = [...(options.responses ?? [])];
+    this.quotaResponses = [...(options.quotaResponses ?? [])];
   }
 
   async proposeDirections(
@@ -53,5 +73,20 @@ export class FakeContentProvider implements ContentProvider {
       return next(input);
     }
     return (next ?? DEFAULT_DIRECTIONS).map((direction) => ({ ...direction }));
+  }
+
+  async suggestWeeklyQuota(
+    input: WeeklyQuotaSuggestionInput,
+  ): Promise<WeeklyQuotaSuggestion> {
+    this.quotaCalls.push(structuredClone(input));
+    const next = this.quotaResponses.shift();
+    if (next instanceof Error) throw next;
+    if (typeof next === "function") {
+      const resolved = await next(input);
+      return { suggested: resolved.suggested, reason: resolved.reason };
+    }
+    return next
+      ? { suggested: next.suggested, reason: next.reason }
+      : suggestDeterministicWeeklyQuota(input);
   }
 }

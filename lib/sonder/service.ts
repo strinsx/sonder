@@ -9,19 +9,25 @@ import {
 import { effectiveLanguage } from "./language";
 import {
   DeterministicContentProvider,
+  suggestDeterministicWeeklyQuota,
   type ContentProvider,
   type DirectionProposalInput,
+  type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type { SonderRepository } from "./repository";
+import { isoWeekRange, localDayString } from "./time";
 import {
   MAX_CONTENT_DIRECTIONS,
   MIN_CONTENT_DIRECTIONS,
+  WEEKLY_QUOTA_MAX,
+  WEEKLY_QUOTA_MIN,
   type ContentDirection,
   type ContentDirectionDraft,
   type CreatorProfile,
   type LanguagePreference,
   type OnboardingAnswers,
   type SessionUser,
+  type WeeklyQuotaSuggestion,
 } from "./types";
 import {
   createEmptyAnswers,
@@ -31,6 +37,7 @@ import {
   validateLanguage,
   validateSessionUser,
   validateTimezone,
+  validateWeeklyQuota,
 } from "./validation";
 
 export type SonderClock = () => Date;
@@ -217,6 +224,87 @@ export function createSonderService(deps: SonderServiceDeps) {
     });
   }
 
+  function assertOnboardingAnswersComplete(answers: OnboardingAnswers): void {
+    if (
+      !answers.q1.trim() ||
+      !answers.q2.trim() ||
+      !answers.q3.trim() ||
+      !answers.q4.trim()
+    ) {
+      throw new ValidationError(
+        "Answer all four Onboarding Questions before completing onboarding.",
+      );
+    }
+    if (selectedPlatforms(answers).length === 0) {
+      throw new ValidationError(
+        "Select at least one publishing platform before completing onboarding.",
+      );
+    }
+    if (!answers.goal) {
+      throw new ValidationError(
+        "Choose a primary goal before completing onboarding.",
+      );
+    }
+  }
+
+  async function completeOnboarding(
+    creatorId: string,
+    input: { quota: unknown; timezone: unknown },
+  ): Promise<CreatorProfile> {
+    const profile = await requireProfile(creatorId);
+    const quota = validateWeeklyQuota(input?.quota);
+    const timezone = validateTimezone(input?.timezone);
+    assertOnboardingAnswersComplete(profile.answers);
+    const active = await getActiveDirections(creatorId);
+    if (
+      active.length < MIN_CONTENT_DIRECTIONS ||
+      active.length > MAX_CONTENT_DIRECTIONS
+    ) {
+      throw new ValidationError(
+        `Approve ${MIN_CONTENT_DIRECTIONS} to ${MAX_CONTENT_DIRECTIONS} Content Directions before completing onboarding; this Creator has ${active.length} active.`,
+      );
+    }
+
+    const now = clock();
+    return repo.updateProfile({
+      ...profile,
+      weeklyQuota: quota,
+      onboardedAt: now.toISOString(),
+      onboardedLocalDay: localDayString(now, timezone),
+      timezone,
+      updatedAt: now.toISOString(),
+    });
+  }
+
+  async function setWeeklyQuota(
+    creatorId: string,
+    quota: unknown,
+  ): Promise<CreatorProfile> {
+    const validated = validateWeeklyQuota(quota);
+    const profile = await requireProfile(creatorId);
+    return repo.updateProfile({
+      ...profile,
+      weeklyQuota: validated,
+      updatedAt: nowIso(),
+    });
+  }
+
+  async function getCurrentWeekQuota(creatorId: string): Promise<{
+    weeklyQuota: number | null;
+    weekStart: string;
+    weekEnd: string;
+  }> {
+    const profile = await requireProfile(creatorId);
+    const timezone = profile.timezone ?? "UTC";
+    const day = localDayString(clock(), timezone);
+    const week = isoWeekRange(day);
+    return {
+      weeklyQuota: profile.weeklyQuota,
+      weekStart: week.start,
+      weekEnd: week.end,
+    };
+  }
+
   async function isOnboardingComplete(creatorId: string): Promise<boolean> {
     const profile = await repo.getProfile(creatorId);
     return Boolean(profile?.onboardedAt);
@@ -261,6 +349,48 @@ export function createSonderService(deps: SonderServiceDeps) {
     }, "Sonder couldn't draft Content Directions right now. Please try again.");
   }
 
+  function normalizeQuotaSuggestion(
+    raw: unknown,
+    input: WeeklyQuotaSuggestionInput,
+  ): WeeklyQuotaSuggestion {
+    const fallback = suggestDeterministicWeeklyQuota(input);
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return fallback;
+    }
+    const candidate = raw as Record<string, unknown>;
+    if (
+      typeof candidate.suggested !== "number" ||
+      !Number.isFinite(candidate.suggested) ||
+      !Number.isInteger(candidate.suggested) ||
+      typeof candidate.reason !== "string" ||
+      candidate.reason.trim().length === 0
+    ) {
+      return fallback;
+    }
+    return {
+      suggested: Math.min(
+        WEEKLY_QUOTA_MAX,
+        Math.max(WEEKLY_QUOTA_MIN, candidate.suggested),
+      ),
+      reason: candidate.reason.trim().slice(0, 280),
+    };
+  }
+
+  async function suggestWeeklyQuota(
+    creatorId: string,
+  ): Promise<WeeklyQuotaSuggestion> {
+    const profile = await requireProfile(creatorId);
+    const input: WeeklyQuotaSuggestionInput = {
+      platforms: selectedPlatforms(profile.answers),
+      goal: profile.answers.goal,
+    };
+    const raw = await withGenerationRetry(
+      () => provider.suggestWeeklyQuota(input),
+      "Sonder couldn't suggest a Weekly Quota right now. Pick a number from 1 to 7 or try again.",
+    );
+    return normalizeQuotaSuggestion(raw, input);
+  }
+
   async function approveDirections(
     creatorId: string,
     drafts: unknown,
@@ -302,6 +432,12 @@ export function createSonderService(deps: SonderServiceDeps) {
   async function assertCanGenerateDeck(
     creatorId: string,
   ): Promise<ContentDirection[]> {
+    const profile = await requireProfile(creatorId);
+    if (!profile.onboardedAt) {
+      throw new ValidationError(
+        "Complete onboarding before generating a Deck.",
+      );
+    }
     const active = await getActiveDirections(creatorId);
     if (
       active.length < MIN_CONTENT_DIRECTIONS ||
@@ -322,8 +458,12 @@ export function createSonderService(deps: SonderServiceDeps) {
     setLanguage,
     updateLanguage: setLanguage,
     reportTimezone,
+    completeOnboarding,
+    setWeeklyQuota,
+    getCurrentWeekQuota,
     isOnboardingComplete,
     proposeDirections,
+    suggestWeeklyQuota,
     approveDirections,
     getActiveDirections,
     assertCanGenerateDeck,

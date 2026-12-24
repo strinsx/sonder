@@ -9,6 +9,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   GeminiContentProvider,
   buildDirectionPrompt,
+  buildWeeklyQuotaPrompt,
   geminiErrorFromHttpResponse,
 } from "@/lib/sonder/gemini";
 import {
@@ -223,6 +224,93 @@ describe("GeminiContentProvider", () => {
     expect(geminiErrorFromHttpResponse(401, "{}")).toBeInstanceOf(
       GenerationError,
     );
+  });
+
+  it("suggests a Weekly Quota through structured JSON using platforms and goal", async () => {
+    const captured: {
+      body?: {
+        contents: Array<{ parts: Array<{ text: string }> }>;
+        generationConfig: {
+          responseMimeType: string;
+          responseSchema: {
+            type: string;
+            properties: Record<string, Record<string, unknown>>;
+            required: string[];
+          };
+        };
+      };
+    } = {};
+    const provider = new GeminiContentProvider({
+      apiKey: "test-gemini-key",
+      fetch: async (_url, init) => {
+        captured.body = JSON.parse(String(init?.body));
+        return geminiResponse(
+          JSON.stringify({
+            suggested: 4,
+            reason: "Four platforms and an education goal fit four pieces a week.",
+          }),
+        );
+      },
+    });
+
+    const suggestion = await provider.suggestWeeklyQuota({
+      platforms: ["Instagram", "YouTube", "LinkedIn", "Newsletter"],
+      goal: "educate",
+    });
+
+    expect(suggestion).toEqual({
+      suggested: 4,
+      reason: "Four platforms and an education goal fit four pieces a week.",
+    });
+    expect(captured.body?.generationConfig.responseMimeType).toBe(
+      "application/json",
+    );
+    expect(captured.body?.generationConfig.responseSchema).toMatchObject({
+      type: "OBJECT",
+      properties: {
+        suggested: { type: "INTEGER", minimum: 1, maximum: 7 },
+        reason: { type: "STRING" },
+      },
+      required: ["suggested", "reason"],
+    });
+    const prompt = buildWeeklyQuotaPrompt({
+      platforms: ["Instagram", "YouTube", "LinkedIn", "Newsletter"],
+      goal: "educate",
+    });
+    expect(prompt).toContain("Instagram, YouTube, LinkedIn, Newsletter");
+    expect(prompt).toContain("educating");
+    expect(prompt).toContain("1 to 7");
+  });
+
+  it("requires a Gemini API key and maps invalid Weekly Quota output to transient errors", async () => {
+    delete process.env.GEMINI_API_KEY;
+    const noKey = new GeminiContentProvider({
+      fetch: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+    await expect(
+      noKey.suggestWeeklyQuota({ platforms: ["Blog"], goal: "authority" }),
+    ).rejects.toBeInstanceOf(GenerationError);
+
+    const invalidShape = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () =>
+        geminiResponse(JSON.stringify({ suggested: "four", reason: "x" })),
+    });
+    await expect(
+      invalidShape.suggestWeeklyQuota({ platforms: ["Blog"], goal: "authority" }),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
+
+    const network = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => {
+        throw new TypeError("network down");
+      },
+    });
+    await expect(
+      network.suggestWeeklyQuota({ platforms: ["Blog"], goal: "authority" }),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
   });
 
   it("builds a localized prompt including every onboarding input", () => {
