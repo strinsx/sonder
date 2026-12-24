@@ -43,7 +43,14 @@ describe("auth route gating", () => {
   });
 
   it("sends signed-in Creators who have not onboarded to onboarding", () => {
-    for (const pathname of ["/", "/sign-in", "/today", "/journal"]) {
+    for (const pathname of [
+      "/",
+      "/sign-in",
+      "/today",
+      "/journal",
+      "/analytics",
+      "/settings",
+    ]) {
       expect(
         resolveRouteDecision({
           pathname,
