@@ -1,0 +1,101 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import { requireUser } from "@/lib/auth";
+import { SonderError } from "@/lib/sonder/errors";
+import { getSonderService } from "@/lib/sonder/runtime";
+import type { TodayState } from "@/lib/sonder/service";
+import type { ActionResult } from "@/lib/sonder/types";
+
+function timezoneOption(timezone: unknown): { timezone?: string } | undefined {
+  if (timezone === undefined) return undefined;
+  return { timezone: timezone as string };
+}
+
+export async function getTodayStateAction(
+  timezone?: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.getTodayState(
+      user.id,
+      timezone === undefined ? undefined : timezoneOption(timezone),
+    );
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("getTodayStateAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not load today's Deck. Please try again.",
+    };
+  }
+}
+
+export async function reportTimezoneAction(
+  timezone: unknown,
+): Promise<ActionResult<{ timezone: string }>> {
+  const user = await requireUser();
+
+  try {
+    if (typeof timezone !== "string" || timezone.trim().length === 0) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Timezone must be an IANA timezone identifier.",
+      };
+    }
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const profile = await service.reportTimezone(user.id, timezone);
+    revalidatePath("/today");
+    return {
+      ok: true,
+      data: { timezone: profile.timezone ?? "UTC" },
+    };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("reportTimezoneAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not update your timezone. Please try again.",
+    };
+  }
+}
+
+export async function startDeckAction(
+  timezone?: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.startDeck(
+      user.id,
+      timezone === undefined ? undefined : timezoneOption(timezone),
+    );
+    revalidatePath("/today");
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("startDeckAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not start today's Deck right now. Please try again.",
+    };
+  }
+}

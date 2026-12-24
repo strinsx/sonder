@@ -3,7 +3,14 @@ import type {
   ListContentDirectionsOptions,
   SonderRepository,
 } from "./repository";
-import type { ContentDirection, CreatorProfile } from "./types";
+import type {
+  Commitment,
+  ContentDirection,
+  CreatorProfile,
+  DayOutcome,
+  Deck,
+  IdeaCard,
+} from "./types";
 
 function clone<T>(value: T): T {
   return structuredClone(value);
@@ -12,6 +19,10 @@ function clone<T>(value: T): T {
 export class MemoryRepository implements SonderRepository {
   private readonly profiles = new Map<string, CreatorProfile>();
   private readonly contentDirections = new Map<string, ContentDirection>();
+  private readonly decks = new Map<string, Deck>();
+  private readonly ideaCards = new Map<string, IdeaCard>();
+  private readonly commitments = new Map<string, Commitment>();
+  private readonly dayOutcomes = new Map<string, DayOutcome>();
 
   async getProfile(creatorId: string): Promise<CreatorProfile | null> {
     const profile = this.profiles.get(creatorId);
@@ -93,8 +104,139 @@ export class MemoryRepository implements SonderRepository {
     return clone(retired);
   }
 
+  async getDeckForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Deck | null> {
+    for (const deck of this.decks.values()) {
+      if (deck.creatorId === creatorId && deck.localDay === localDay) {
+        return clone(deck);
+      }
+    }
+    return null;
+  }
+
+  async listIdeaCards(
+    creatorId: string,
+    deckId: string,
+  ): Promise<IdeaCard[]> {
+    return [...this.ideaCards.values()]
+      .filter(
+        (card) => card.creatorId === creatorId && card.deckId === deckId,
+      )
+      .sort((a, b) => a.position - b.position)
+      .map(clone);
+  }
+
+  async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
+    this.validateDeckWithCards(deck, cards);
+
+    // Validate everything before mutating so the in-memory write is atomic.
+    this.decks.set(deck.id, clone(deck));
+    for (const card of cards) {
+      this.ideaCards.set(card.id, clone(card));
+    }
+  }
+
+  async replaceDeckWithCards(
+    previousDeckId: string,
+    deck: Deck,
+    cards: IdeaCard[],
+  ): Promise<void> {
+    const previous = this.decks.get(previousDeckId);
+    if (!previous || previous.creatorId !== deck.creatorId) {
+      throw new NotFoundError("Deck not found.");
+    }
+    this.validateDeckWithCards(deck, cards, previousDeckId);
+
+    // Validate everything before mutating so the in-memory write is atomic.
+    this.decks.delete(previousDeckId);
+    for (const [cardId, card] of this.ideaCards) {
+      if (card.deckId === previousDeckId) {
+        this.ideaCards.delete(cardId);
+      }
+    }
+    this.decks.set(deck.id, clone(deck));
+    for (const card of cards) {
+      this.ideaCards.set(card.id, clone(card));
+    }
+  }
+
+  private validateDeckWithCards(
+    deck: Deck,
+    cards: IdeaCard[],
+    ignoredDeckId?: string,
+  ): void {
+    if (this.decks.has(deck.id) && deck.id !== ignoredDeckId) {
+      throw new ConflictError("A Deck with this id already exists.");
+    }
+    for (const existing of this.decks.values()) {
+      if (
+        existing.id !== ignoredDeckId &&
+        existing.creatorId === deck.creatorId &&
+        existing.localDay === deck.localDay
+      ) {
+        throw new ConflictError(
+          "A Deck already exists for this Creator and Local Day.",
+        );
+      }
+    }
+    const cardIds = new Set<string>();
+    const positions = new Set<number>();
+    for (const card of cards) {
+      if (card.deckId !== deck.id || card.creatorId !== deck.creatorId) {
+        throw new ConflictError(
+          "Every Content Idea must belong to the Deck's Creator.",
+        );
+      }
+      if (this.ideaCards.has(card.id) || cardIds.has(card.id)) {
+        throw new ConflictError(
+          "Content Ideas must have unique ids within a Deck.",
+        );
+      }
+      if (positions.has(card.position)) {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+      cardIds.add(card.id);
+      positions.add(card.position);
+    }
+  }
+
+  async getCommitmentForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Commitment | null> {
+    for (const commitment of this.commitments.values()) {
+      if (
+        commitment.creatorId === creatorId &&
+        commitment.localDay === localDay
+      ) {
+        return clone(commitment);
+      }
+    }
+    return null;
+  }
+
+  async getDayOutcomeForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<DayOutcome | null> {
+    for (const outcome of this.dayOutcomes.values()) {
+      if (outcome.creatorId === creatorId && outcome.localDay === localDay) {
+        return clone(outcome);
+      }
+    }
+    return null;
+  }
+
   clear(): void {
     this.profiles.clear();
     this.contentDirections.clear();
+    this.decks.clear();
+    this.ideaCards.clear();
+    this.commitments.clear();
+    this.dayOutcomes.clear();
   }
 }

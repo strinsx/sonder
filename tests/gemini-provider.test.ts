@@ -8,6 +8,7 @@ import {
 import {
   DEFAULT_GEMINI_MODEL,
   GeminiContentProvider,
+  buildDeckPrompt,
   buildDirectionPrompt,
   buildWeeklyQuotaPrompt,
   geminiErrorFromHttpResponse,
@@ -311,6 +312,156 @@ describe("GeminiContentProvider", () => {
     await expect(
       network.suggestWeeklyQuota({ platforms: ["Blog"], goal: "authority" }),
     ).rejects.toBeInstanceOf(TransientGenerationError);
+  });
+
+  it("generates Deck cards through structured JSON with balanced direction and platform guidance", async () => {
+    const captured: {
+      body?: {
+        contents: Array<{ parts: Array<{ text: string }> }>;
+        generationConfig: {
+          responseMimeType: string;
+          responseSchema: {
+            type: string;
+            properties: Record<string, Record<string, unknown>>;
+          };
+        };
+      };
+    } = {};
+    const cards = [
+      {
+        directionName: "Detrás del taller",
+        hook: "El hábito que ojalá hubiera empezado antes",
+        angle: "Una mirada concreta al proceso diario.",
+        format: "Carousel",
+        platform: "Instagram",
+      },
+    ];
+    const provider = new GeminiContentProvider({
+      apiKey: "test-gemini-key",
+      fetch: async (_url, init) => {
+        captured.body = JSON.parse(String(init?.body));
+        return geminiResponse(JSON.stringify({ cards }));
+      },
+    });
+
+    const result = await provider.generateDeck({
+      answers: INPUT.answers,
+      language: "Spanish",
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      platforms: ["Instagram", "YouTube", "Substack"],
+      goal: "customers",
+      targetCount: 20,
+      recentHistory: [
+        { directionName: "Detrás del taller", hook: "Una idea anterior" },
+      ],
+    });
+
+    expect(result).toEqual(cards);
+    expect(captured.body?.generationConfig.responseMimeType).toBe(
+      "application/json",
+    );
+    const schema = captured.body?.generationConfig.responseSchema as {
+      properties?: {
+        cards?: {
+          minItems?: number;
+          maxItems?: number;
+          items?: {
+            properties?: Record<string, { enum?: string[] }>;
+            required?: string[];
+          };
+        };
+      };
+    };
+    expect(schema.properties?.cards?.maxItems).toBe(20);
+    expect(schema.properties?.cards?.items?.required).toEqual([
+      "directionName",
+      "hook",
+      "angle",
+      "format",
+      "platform",
+    ]);
+    expect(schema.properties?.cards?.items?.properties?.format?.enum).toEqual(
+      expect.arrayContaining(["Short video", "Carousel", "Article"]),
+    );
+
+    const prompt = buildDeckPrompt({
+      answers: INPUT.answers,
+      language: "Spanish",
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      platforms: ["Instagram", "YouTube", "Substack"],
+      goal: "customers",
+      targetCount: 20,
+      recentHistory: [
+        { directionName: "Detrás del taller", hook: "Una idea anterior" },
+      ],
+    });
+    expect(captured.body?.contents[0].parts[0].text).toBe(prompt);
+    expect(prompt).toContain("Spanish");
+    expect(prompt).toContain("I teach ceramicists how to price their work.");
+    expect(prompt).toContain("Detrás del taller");
+    expect(prompt).toContain("Instagram, YouTube, Substack");
+    expect(prompt).toContain("attracting customers");
+    expect(prompt).toContain("Una idea anterior");
+    expect(prompt).toContain("Do not write a full script");
+  });
+
+  it("requires a Gemini API key and maps invalid Deck output to transient errors", async () => {
+    delete process.env.GEMINI_API_KEY;
+    const noKey = new GeminiContentProvider({
+      fetch: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+    const deckInput = {
+      answers: INPUT.answers,
+      language: "Spanish" as const,
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      platforms: ["Instagram"],
+      goal: "customers" as const,
+      targetCount: 20,
+    };
+    await expect(noKey.generateDeck(deckInput)).rejects.toBeInstanceOf(
+      GenerationError,
+    );
+
+    const invalidShape = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => geminiResponse(JSON.stringify({ items: [] })),
+    });
+    await expect(invalidShape.generateDeck(deckInput)).rejects.toBeInstanceOf(
+      TransientGenerationError,
+    );
+
+    const missingFields = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () =>
+        geminiResponse(JSON.stringify({ cards: [{ hook: "Hook" }] })),
+    });
+    await expect(missingFields.generateDeck(deckInput)).rejects.toBeInstanceOf(
+      TransientGenerationError,
+    );
+
+    const network = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => {
+        throw new TypeError("network down");
+      },
+    });
+    await expect(network.generateDeck(deckInput)).rejects.toBeInstanceOf(
+      TransientGenerationError,
+    );
   });
 
   it("builds a localized prompt including every onboarding input", () => {

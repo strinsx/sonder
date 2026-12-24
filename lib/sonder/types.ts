@@ -322,6 +322,19 @@ export type WeeklyQuotaSuggestion = {
   reason: string;
 };
 
+/**
+ * Provider-level Content Idea draft returned by Deck generation. The server
+ * normalizes, assigns positions, and validates every field before persisting.
+ */
+export type GeneratedIdeaCard = {
+  directionId?: string;
+  directionName?: string;
+  hook: string;
+  angle: string;
+  format?: string;
+  platform?: string;
+};
+
 export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; code?: string };
