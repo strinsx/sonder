@@ -33,6 +33,7 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       SONDER_LOCAL_MODE: "1",
+      SONDER_E2E_RESET: "1",
       NEXT_TELEMETRY_DISABLED: "1",
     },
   },

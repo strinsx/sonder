@@ -1,5 +1,15 @@
 import { expect, test } from "@playwright/test";
 
+test.beforeEach(async ({ request }) => {
+  const reset = await request.post("/api/local/reset");
+  expect(reset.ok()).toBe(true);
+});
+
+test.afterEach(async ({ request }) => {
+  const reset = await request.post("/api/local/reset");
+  expect(reset.ok()).toBe(true);
+});
+
 test("soft install prompt appears after onboarding, can be dismissed, and never blocks Today", async ({
   page,
 }) => {
