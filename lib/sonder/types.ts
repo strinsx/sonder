@@ -198,11 +198,14 @@ export type CreatorProfile = {
 
 export type ContentDirectionStatus = "active" | "retired";
 
-export type ContentDirection = {
-  id: string;
-  creatorId: string;
+export type ContentDirectionDraft = {
   name: string;
   description: string;
+};
+
+export type ContentDirection = ContentDirectionDraft & {
+  id: string;
+  creatorId: string;
   status: ContentDirectionStatus;
   createdAt: string;
   updatedAt: string;

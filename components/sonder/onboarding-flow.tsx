@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -8,11 +8,18 @@ import {
   Check,
   Circle,
   LoaderCircle,
+  Plus,
+  RotateCcw,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { saveOnboardingAnswersAction } from "@/app/actions/onboarding";
+import {
+  approveDirectionsAction,
+  proposeDirectionsAction,
+  saveOnboardingAnswersAction,
+} from "@/app/actions/onboarding";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -20,9 +27,12 @@ import { detectDominantLanguage } from "@/lib/sonder/language";
 import {
   GOALS,
   LANGUAGE_OPTIONS,
+  MAX_CONTENT_DIRECTIONS,
+  MIN_CONTENT_DIRECTIONS,
   ONBOARDING_QUESTIONS,
   PLATFORMS,
   Q5_PROMPT,
+  type ContentDirection,
   type GoalId,
   type LanguagePreference,
   type OnboardingAnswers,
@@ -30,7 +40,22 @@ import {
 } from "@/lib/sonder/types";
 import { cn } from "@/lib/utils";
 
-type Step = "language" | "q1" | "q2" | "q3" | "q4" | "q5" | "saved";
+type Step =
+  | "language"
+  | "q1"
+  | "q2"
+  | "q3"
+  | "q4"
+  | "q5"
+  | "proposing"
+  | "directions"
+  | "approved";
+
+type DraftDirection = {
+  key: string;
+  name: string;
+  description: string;
+};
 
 const TEXT_STEPS = ["q1", "q2", "q3", "q4"] as const;
 type TextStep = (typeof TEXT_STEPS)[number];
@@ -44,7 +69,9 @@ const STEP_NUMBER: Record<Step, number> = {
   q3: 4,
   q4: 5,
   q5: 6,
-  saved: 6,
+  proposing: 7,
+  directions: 7,
+  approved: 8,
 };
 
 const INPUT_CLASS =
@@ -93,12 +120,20 @@ function previousStep(step: Step): Step {
 export function OnboardingFlow({
   initialLanguage,
   initialAnswers,
+  initialDirections = [],
 }: {
   initialLanguage: LanguagePreference;
   initialAnswers: OnboardingAnswers;
+  initialDirections?: ContentDirection[];
 }) {
   const router = useRouter();
-  const [step, setStep] = useState<Step>("language");
+  const draftKeyRef = useRef(0);
+  const hasInitialDirections =
+    initialDirections.length >= MIN_CONTENT_DIRECTIONS &&
+    initialDirections.length <= MAX_CONTENT_DIRECTIONS;
+  const [step, setStep] = useState<Step>(
+    hasInitialDirections ? "approved" : "language",
+  );
   const [language, setLanguage] = useState<LanguagePreference>(initialLanguage);
   const [answers, setAnswers] = useState<OnboardingAnswers>(() => ({
     ...initialAnswers,
@@ -106,10 +141,130 @@ export function OnboardingFlow({
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftDirection[]>(() =>
+    hasInitialDirections
+      ? initialDirections.map((direction, index) => ({
+          key: `initial-${direction.id}-${index}`,
+          name: direction.name,
+          description: direction.description,
+        }))
+      : [],
+  );
+  const [approvedDirections, setApprovedDirections] =
+    useState<ContentDirection[]>(initialDirections);
+  const [proposalLoading, setProposalLoading] = useState(false);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const [approving, setApproving] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
 
   const matchedLanguage = detectDominantLanguage(answers);
+  const writingLanguage =
+    language === "match_answers" ? matchedLanguage : language;
   const stepNumber = STEP_NUMBER[step];
   const progress = Math.round((stepNumber / TOTAL_STEPS) * 100);
+
+  function nextDraftKey(prefix: string): string {
+    draftKeyRef.current += 1;
+    return `${prefix}-${draftKeyRef.current}`;
+  }
+
+  function updateDraft(
+    key: string,
+    field: "name" | "description",
+    value: string,
+  ) {
+    setDrafts((current) =>
+      current.map((draft) =>
+        draft.key === key ? { ...draft, [field]: value } : draft,
+      ),
+    );
+  }
+
+  function addDraft() {
+    if (drafts.length >= MAX_CONTENT_DIRECTIONS) return;
+    setDrafts((current) => [
+      ...current,
+      { key: nextDraftKey("new"), name: "", description: "" },
+    ]);
+  }
+
+  function removeDraft(key: string) {
+    if (drafts.length <= MIN_CONTENT_DIRECTIONS) return;
+    setDrafts((current) => current.filter((draft) => draft.key !== key));
+  }
+
+  const draftsReady =
+    drafts.length >= MIN_CONTENT_DIRECTIONS &&
+    drafts.length <= MAX_CONTENT_DIRECTIONS &&
+    drafts.every(
+      (draft) =>
+        draft.name.trim().length > 0 && draft.description.trim().length > 0,
+    );
+
+  async function requestProposal() {
+    setProposalError(null);
+    setApproveError(null);
+    setProposalLoading(true);
+    setStep("proposing");
+
+    try {
+      const result = await proposeDirectionsAction();
+      if (!result.ok) {
+        setProposalError(result.error);
+        return;
+      }
+      setDrafts(
+        result.data.map((direction, index) => ({
+          key: `proposal-${Date.now()}-${index}`,
+          name: direction.name,
+          description: direction.description,
+        })),
+      );
+      setStep("directions");
+    } catch {
+      setProposalError(
+        "We could not draft your Content Directions. Check your connection and try again.",
+      );
+    } finally {
+      setProposalLoading(false);
+    }
+  }
+
+  async function handleApprove() {
+    if (!draftsReady || approving) return;
+    setApproving(true);
+    setApproveError(null);
+
+    try {
+      const result = await approveDirectionsAction(
+        drafts.map(({ name, description }) => ({ name, description })),
+      );
+      if (!result.ok) {
+        setApproveError(result.error);
+        return;
+      }
+
+      setApprovedDirections(result.data);
+      setDrafts(
+        result.data.map((direction, index) => ({
+          key: `approved-${direction.id}-${index}`,
+          name: direction.name,
+          description: direction.description,
+        })),
+      );
+      setStep("approved");
+      toast.success("Content Directions saved", {
+        description: `${result.data.length} active Content Directions are ready for your Deck.`,
+      });
+      router.refresh();
+    } catch {
+      setApproveError(
+        "We could not save your Content Directions. Check your connection and try again.",
+      );
+    } finally {
+      setApproving(false);
+    }
+  }
 
   function updateAnswer<K extends keyof OnboardingAnswers>(
     key: K,
@@ -152,12 +307,12 @@ export function OnboardingFlow({
         ...result.data.answers,
         platforms: [...result.data.answers.platforms],
       });
-      setStep("saved");
       toast.success("Answers saved", {
         description:
-          "They will be pre-filled when you return before onboarding completes.",
+          "Sonder is drafting Content Directions from your answers now.",
       });
       router.refresh();
+      await requestProposal();
     } catch {
       setError(
         "We could not save your answers. Check your connection and try again.",
@@ -177,9 +332,13 @@ export function OnboardingFlow({
           Onboarding
         </p>
         <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-          {step === "saved"
-            ? `Step 6 of ${TOTAL_STEPS} · Answers saved`
-            : `Step ${stepNumber} of ${TOTAL_STEPS}`}
+          {step === "proposing"
+            ? `Step ${stepNumber} of ${TOTAL_STEPS} · Drafting directions`
+            : step === "directions"
+              ? `Step ${stepNumber} of ${TOTAL_STEPS} · Review directions`
+              : step === "approved"
+                ? `Step ${stepNumber} of ${TOTAL_STEPS} · Weekly Quota next`
+                : `Step ${stepNumber} of ${TOTAL_STEPS}`}
         </p>
       </header>
       <div className="mt-3 px-5 sm:px-7">
@@ -482,18 +641,269 @@ export function OnboardingFlow({
           </div>
         )}
 
-        {step === "saved" && (
+        {step === "proposing" && (
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-              Answers saved
+              Content Directions · Step 7 of 8
             </p>
             <h2 className="mt-2 font-serif text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
-              Your language and answers are saved.
+              {proposalError
+                ? "We couldn't draft your Content Directions."
+                : "Sonder is drafting your Content Directions."}
+            </h2>
+
+            {proposalError ? (
+              <>
+                <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                  Your language and Onboarding Questions are still saved, and
+                  nothing was lost. Retry now, or go back to edit your answers.
+                </p>
+                <Alert
+                  role="alert"
+                  className="mt-5 border-destructive/25 bg-destructive/5"
+                >
+                  <AlertDescription className="text-sm text-foreground">
+                    {proposalError}
+                  </AlertDescription>
+                </Alert>
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setProposalError(null);
+                      setError(null);
+                      setStep("language");
+                    }}
+                    disabled={proposalLoading}
+                    className={SECONDARY_BUTTON}
+                  >
+                    <ArrowLeft aria-hidden="true" className="size-4" />
+                    Edit answers
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => void requestProposal()}
+                    disabled={proposalLoading}
+                    aria-busy={proposalLoading}
+                    className={PRIMARY_BUTTON}
+                  >
+                    {proposalLoading ? (
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="size-4 animate-spin"
+                      />
+                    ) : (
+                      <RotateCcw aria-hidden="true" className="size-4" />
+                    )}
+                    {proposalLoading ? "Retrying…" : "Retry"}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+                  Reading your answers, platforms, goal, and language — drafting
+                  3–5 Content Directions in{" "}
+                  <span className="font-semibold text-foreground">
+                    {writingLanguage}
+                  </span>
+                  . This usually takes a moment.
+                </p>
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mt-5 rounded-xl border border-border bg-background/50 p-4"
+                >
+                  <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="size-4 animate-spin text-primary"
+                    />
+                    Finding themes that fit your work and audience…
+                  </p>
+                  <div className="mt-4 space-y-3" aria-hidden="true">
+                    {[84, 70, 78, 62].map((width, index) => (
+                      <div
+                        key={index}
+                        className="animate-pulse rounded-lg bg-muted/70 p-3.5"
+                        style={{ width: `${width}%` }}
+                      >
+                        <div className="h-3 w-2/3 rounded bg-muted" />
+                        <div className="mt-2 h-2.5 w-full rounded bg-muted/80" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {step === "directions" && (
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+              Content Directions · Step 7 of 8
+            </p>
+            <h2 className="mt-2 font-serif text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+              Review your Content Directions.
             </h2>
             <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              They&apos;ll be pre-filled when you return. Onboarding still needs
-              your Content Directions and Weekly Quota before Sonder can build
-              your Deck.
+              Drafted from your five answers, platforms, goal, and writing
+              language. Edit any name or description, keep 3–5, then approve.
+            </p>
+            <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+              Written in{" "}
+              <span className="font-semibold text-foreground">
+                {writingLanguage}
+              </span>
+              {language === "match_answers"
+                ? " · matched to your answers"
+                : " · your chosen language"}
+              .
+            </p>
+
+            <ol className="mt-3 divide-y divide-border overflow-hidden rounded-xl border border-border bg-background/50">
+              {drafts.map((draft, index) => {
+                const nameId = `direction-name-${draft.key}`;
+                const descriptionId = `direction-description-${draft.key}`;
+                return (
+                  <li
+                    key={draft.key}
+                    className="grid gap-1 px-3 py-3.5 sm:grid-cols-[28px_minmax(0,1fr)_32px] sm:gap-2 sm:px-4"
+                  >
+                    <span className="pt-2 font-mono text-[10px] text-primary">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <div className="min-w-0">
+                      <label htmlFor={nameId} className="sr-only">
+                        Content Direction {index + 1} name
+                      </label>
+                      <input
+                        id={nameId}
+                        type="text"
+                        value={draft.name}
+                        onChange={(event) =>
+                          updateDraft(draft.key, "name", event.target.value)
+                        }
+                        placeholder="Name this Content Direction"
+                        className="w-full rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[15px] font-semibold tracking-tight text-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-border focus-visible:border-primary focus-visible:bg-card focus-visible:ring-3 focus-visible:ring-primary/20"
+                      />
+                      <label htmlFor={descriptionId} className="sr-only">
+                        Content Direction {index + 1} description
+                      </label>
+                      <textarea
+                        id={descriptionId}
+                        value={draft.description}
+                        onChange={(event) =>
+                          updateDraft(
+                            draft.key,
+                            "description",
+                            event.target.value,
+                          )
+                        }
+                        rows={2}
+                        placeholder="What does this direction cover, and for whom?"
+                        className="mt-0.5 min-h-12 w-full resize-y rounded-md border border-transparent bg-transparent px-1.5 py-1 text-sm leading-relaxed text-muted-foreground outline-none transition-colors placeholder:text-muted-foreground hover:border-border focus-visible:border-primary focus-visible:bg-card focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-primary/20"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${draft.name.trim() || `Content Direction ${index + 1}`}`}
+                      disabled={
+                        drafts.length <= MIN_CONTENT_DIRECTIONS || approving
+                      }
+                      onClick={() => removeDraft(draft.key)}
+                      className="grid size-8 place-items-center justify-self-end rounded-md text-muted-foreground transition-colors outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:ring-3 focus-visible:ring-primary/25 disabled:pointer-events-none disabled:opacity-30"
+                    >
+                      <Trash2 aria-hidden="true" className="size-3.5" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={addDraft}
+                disabled={
+                  drafts.length >= MAX_CONTENT_DIRECTIONS || approving
+                }
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-border px-3.5 text-xs font-medium text-muted-foreground transition-colors outline-none hover:border-primary hover:text-primary focus-visible:ring-3 focus-visible:ring-primary/25 disabled:pointer-events-none disabled:opacity-35"
+              >
+                <Plus aria-hidden="true" className="size-3.5" />
+                Add a Content Direction
+              </button>
+              <span className="text-[11px] text-muted-foreground">
+                {drafts.length} of {MAX_CONTENT_DIRECTIONS} ·{" "}
+                {MIN_CONTENT_DIRECTIONS} minimum ·{" "}
+                {draftsReady
+                  ? "ready to approve"
+                  : "needs names & descriptions"}
+              </span>
+            </div>
+
+            {approveError ? (
+              <Alert
+                role="alert"
+                className="mt-5 border-destructive/25 bg-destructive/5"
+              >
+                <AlertDescription className="text-sm text-foreground">
+                  {approveError}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setApproveError(null);
+                  setStep("language");
+                }}
+                disabled={approving}
+                className={SECONDARY_BUTTON}
+              >
+                <ArrowLeft aria-hidden="true" className="size-4" />
+                Edit answers
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void handleApprove()}
+                disabled={!draftsReady || approving}
+                aria-busy={approving}
+                className={PRIMARY_BUTTON}
+              >
+                {approving ? (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    className="size-4 animate-spin"
+                  />
+                ) : (
+                  <Check aria-hidden="true" className="size-4" />
+                )}
+                {approving
+                  ? "Saving…"
+                  : `Approve ${drafts.length} Content Directions`}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {step === "approved" && (
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+              Content Directions saved
+            </p>
+            <h2 className="mt-2 font-serif text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
+              Your Content Directions are saved.
+            </h2>
+            <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+              These {approvedDirections.length} active Content Directions will
+              shape every future Deck. They&apos;ll be here when you return
+              until you refresh them.
             </p>
 
             <ol className="mt-5 space-y-2.5">
@@ -508,24 +918,33 @@ export function OnboardingFlow({
                   <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
                     Saved. Language preference:{" "}
                     {language === "match_answers"
-                      ? "Match my answers"
+                      ? `Match my answers (${matchedLanguage})`
                       : language}
                     .
                   </p>
                 </div>
               </li>
-              <li className="flex items-start gap-3 rounded-xl border border-border bg-background/50 px-3.5 py-3">
-                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-border bg-card text-muted-foreground">
-                  <Circle aria-hidden="true" className="size-2.5" />
+              <li className="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary/8 px-3.5 py-3">
+                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
+                  <Check aria-hidden="true" className="size-3" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <p className="text-sm font-semibold text-foreground">
-                    Content Directions
+                    Content Directions · {approvedDirections.length} active
                   </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                    Next step — Sonder proposes 3–5 directions for you to edit
-                    and approve.
-                  </p>
+                  <ul className="mt-2 space-y-1.5">
+                    {approvedDirections.map((direction) => (
+                      <li
+                        key={direction.id}
+                        className="text-[11px] leading-relaxed text-muted-foreground"
+                      >
+                        <span className="font-semibold text-foreground">
+                          {direction.name}
+                        </span>{" "}
+                        — {direction.description}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               </li>
               <li className="flex items-start gap-3 rounded-xl border border-border bg-background/50 px-3.5 py-3">
@@ -534,37 +953,50 @@ export function OnboardingFlow({
                 </span>
                 <div>
                   <p className="text-sm font-semibold text-foreground">
-                    Weekly Quota
+                    Weekly Quota · Next step
                   </p>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
                     Last step — choose how many pieces you&apos;ll publish each
-                    week, from 1 to 7.
+                    week, from 1 to 7, before you enter Today.
                   </p>
                 </div>
               </li>
             </ol>
 
             <div className="mt-5 rounded-xl border border-primary/20 bg-primary/8 px-4 py-3 text-xs leading-relaxed text-foreground">
-              Onboarding is not complete yet. You&apos;ll enter Today after
-              approving 3–5 Content Directions and setting your Weekly Quota.
+              Onboarding is not complete yet. Next is your Weekly Quota; after
+              that Sonder can build your first Deck.
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setError(null);
-                  setStep("language");
-                }}
-                className={SECONDARY_BUTTON}
-              >
-                <ArrowLeft aria-hidden="true" className="size-4" />
-                Edit answers
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setError(null);
+                    setStep("language");
+                  }}
+                  className={SECONDARY_BUTTON}
+                >
+                  <ArrowLeft aria-hidden="true" className="size-4" />
+                  Edit answers
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setApproveError(null);
+                    setStep("directions");
+                  }}
+                  className={SECONDARY_BUTTON}
+                >
+                  Edit Content Directions
+                </Button>
+              </div>
               <span className="inline-flex items-center gap-2 rounded-full border border-border bg-background/60 px-3.5 py-2 text-xs font-medium text-muted-foreground">
                 <Circle aria-hidden="true" className="size-2.5" />
-                Content Directions next
+                Weekly Quota next
               </span>
             </div>
           </div>

@@ -7,6 +7,8 @@ import { SonderError } from "@/lib/sonder/errors";
 import { getSonderService } from "@/lib/sonder/runtime";
 import type {
   ActionResult,
+  ContentDirection,
+  ContentDirectionDraft,
   CreatorProfile,
   LanguagePreference,
   OnboardingAnswers,
@@ -49,6 +51,65 @@ export async function saveOnboardingAnswersAction(
       ok: false,
       code: "INTERNAL_ERROR",
       error: "We could not save your answers. Please try again.",
+    };
+  }
+}
+
+export async function proposeDirectionsAction(): Promise<
+  ActionResult<ContentDirectionDraft[]>
+> {
+  const user = await requireUser();
+
+  try {
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const directions = await service.proposeDirections(user.id);
+    return { ok: true, data: directions };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("proposeDirectionsAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not draft your Content Directions. Please try again.",
+    };
+  }
+}
+
+export async function approveDirectionsAction(
+  drafts: unknown,
+): Promise<ActionResult<ContentDirection[]>> {
+  const user = await requireUser();
+
+  try {
+    if (!Array.isArray(drafts)) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Content Directions must be submitted as a list.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const active = await service.approveDirections(user.id, drafts);
+
+    revalidatePath("/onboarding");
+    revalidatePath("/settings");
+    return { ok: true, data: active };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("approveDirectionsAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not save your Content Directions. Please try again.",
     };
   }
 }
