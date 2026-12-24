@@ -6,6 +6,7 @@ import {
 import type {
   ContentProvider,
   DirectionProposalInput,
+  WeeklyQuotaSuggestionInput,
 } from "./providers";
 import {
   GOAL_LABELS,
@@ -13,7 +14,10 @@ import {
   MIN_CONTENT_DIRECTIONS,
   ONBOARDING_QUESTIONS,
   Q5_PROMPT,
+  WEEKLY_QUOTA_MAX,
+  WEEKLY_QUOTA_MIN,
   type ContentDirectionDraft,
+  type WeeklyQuotaSuggestion,
 } from "./types";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -51,6 +55,44 @@ const DIRECTION_RESPONSE_SCHEMA = {
   required: ["directions"],
   propertyOrdering: ["directions"],
 } as const;
+
+const QUOTA_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    suggested: {
+      type: "INTEGER",
+      minimum: WEEKLY_QUOTA_MIN,
+      maximum: WEEKLY_QUOTA_MAX,
+    },
+    reason: { type: "STRING" },
+  },
+  required: ["suggested", "reason"],
+  propertyOrdering: ["suggested", "reason"],
+} as const;
+
+export function buildWeeklyQuotaPrompt(
+  input: WeeklyQuotaSuggestionInput,
+): string {
+  const platformList = input.platforms.length
+    ? input.platforms.join(", ")
+    : "(not specified)";
+  const goalLabel = input.goal
+    ? `${GOAL_LABELS[input.goal]} (${input.goal})`
+    : "(not specified)";
+
+  return [
+    "You are Sonder's content strategist. Suggest a Weekly Quota for one Creator.",
+    `Weekly Quota is the number of Published pieces, from ${WEEKLY_QUOTA_MIN} to ${WEEKLY_QUOTA_MAX}, the Creator commits to per local Monday-Sunday week.`,
+    "Pick a realistic, sustainable number based on the Creator's publishing platforms and primary goal.",
+    "More platforms and reach-oriented goals can justify a higher quota; customer conversion or a single platform usually calls for a lower one.",
+    "",
+    `Selected platforms: ${platformList}`,
+    `Primary goal: ${goalLabel}`,
+    "",
+    'Respond with JSON only in the shape {"suggested":3,"reason":"One short sentence explaining the suggestion."}',
+    `suggested must be a whole number from ${WEEKLY_QUOTA_MIN} to ${WEEKLY_QUOTA_MAX} and reason must be one short sentence.`,
+  ].join("\n");
+}
 
 export function buildDirectionPrompt(input: DirectionProposalInput): string {
   const questionLines = ONBOARDING_QUESTIONS.map((question, index) => {
@@ -225,6 +267,113 @@ export class GeminiContentProvider implements ContentProvider {
       }
       return { name: draft.name, description: draft.description };
     });
+  }
+
+  async suggestWeeklyQuota(
+    input: WeeklyQuotaSuggestionInput,
+  ): Promise<WeeklyQuotaSuggestion> {
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new GenerationError(
+        "Gemini is not configured. Set GEMINI_API_KEY to suggest a Weekly Quota.",
+      );
+    }
+
+    const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`;
+    const body = JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: buildWeeklyQuotaPrompt(input) }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: QUOTA_RESPONSE_SCHEMA,
+        temperature: 0.3,
+      },
+    });
+
+    const controller =
+      this.timeoutMs > 0 ? new AbortController() : undefined;
+    const timeout = controller
+      ? setTimeout(() => controller.abort(), this.timeoutMs)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body,
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError")
+      ) {
+        throw new TransientGenerationError(
+          "Gemini timed out while suggesting a Weekly Quota.",
+        );
+      }
+      throw new TransientGenerationError(
+        "Could not reach Gemini to suggest a Weekly Quota.",
+      );
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const rawBody = await response.text().catch(() => "");
+      throw geminiErrorFromHttpResponse(response.status, rawBody);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned an unreadable Weekly Quota response.",
+      );
+    }
+
+    const text = extractGeminiText(payload);
+    if (!text.trim()) {
+      throw new TransientGenerationError(
+        "Gemini returned an empty Weekly Quota response.",
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripJsonCodeFence(text));
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned a Weekly Quota suggestion that was not valid JSON.",
+      );
+    }
+
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new TransientGenerationError(
+        "Gemini returned an unexpected Weekly Quota suggestion shape.",
+      );
+    }
+    const suggestion = parsed as Record<string, unknown>;
+    if (
+      typeof suggestion.suggested !== "number" ||
+      !Number.isFinite(suggestion.suggested) ||
+      typeof suggestion.reason !== "string"
+    ) {
+      throw new TransientGenerationError(
+        "Gemini returned an unexpected Weekly Quota suggestion shape.",
+      );
+    }
+
+    return { suggested: suggestion.suggested, reason: suggestion.reason };
   }
 }
 

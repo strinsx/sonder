@@ -5,6 +5,7 @@ import { signOutAction } from "@/app/actions/auth";
 import { GoogleIcon } from "@/components/sonder/google-icon";
 import { PageIntro } from "@/components/sonder/page-intro";
 import { SettingsLanguage } from "@/components/sonder/settings-language";
+import { SettingsWeeklyQuota } from "@/components/sonder/settings-weekly-quota";
 import { SettingsSection } from "@/components/sonder/settings-section";
 import { Button } from "@/components/ui/button";
 import { requireOnboardedProfile } from "@/lib/auth";
@@ -24,6 +25,7 @@ export default async function SettingsPage() {
   const matchedLanguage = detectDominantLanguage(profile.answers);
   const service = await getSonderService();
   const activeDirections = await service.getActiveDirections(profile.id);
+  const currentWeek = await service.getCurrentWeekQuota(profile.id);
 
   return (
     <>
@@ -86,6 +88,24 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <SettingsSection
+        number="03"
+        kicker="Weekly Quota"
+        title="How many pieces will you publish each week?"
+        description="Pick from 1 to 7. Only Published entries count, and edits apply immediately to the current Monday–Sunday week."
+        value={
+          currentWeek.weeklyQuota === null
+            ? "Not set"
+            : `${currentWeek.weeklyQuota} / week`
+        }
+      >
+        <SettingsWeeklyQuota
+          initialQuota={currentWeek.weeklyQuota}
+          weekStart={currentWeek.weekStart}
+          weekEnd={currentWeek.weekEnd}
+        />
+      </SettingsSection>
+
+      <SettingsSection
         number="05"
         kicker="Account"
         title="Signed in with Google."
@@ -123,8 +143,8 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <p className="mt-8 border-t border-border pt-5 text-xs leading-relaxed text-muted-foreground">
-        Weekly Quota and Reminders &amp; app controls will join this Settings
-        ledger in upcoming updates.
+        Reminders &amp; app controls will join this Settings ledger in upcoming
+        updates.
       </p>
     </>
   );

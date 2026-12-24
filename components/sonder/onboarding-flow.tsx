@@ -1,12 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Circle,
   LoaderCircle,
   Plus,
   RotateCcw,
@@ -17,8 +16,10 @@ import { toast } from "sonner";
 
 import {
   approveDirectionsAction,
+  completeOnboardingAction,
   proposeDirectionsAction,
   saveOnboardingAnswersAction,
+  suggestWeeklyQuotaAction,
 } from "@/app/actions/onboarding";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -32,11 +33,14 @@ import {
   ONBOARDING_QUESTIONS,
   PLATFORMS,
   Q5_PROMPT,
+  WEEKLY_QUOTA_MAX,
+  WEEKLY_QUOTA_MIN,
   type ContentDirection,
   type GoalId,
   type LanguagePreference,
   type OnboardingAnswers,
   type Platform,
+  type WeeklyQuotaSuggestion,
 } from "@/lib/sonder/types";
 import { cn } from "@/lib/utils";
 
@@ -49,7 +53,7 @@ type Step =
   | "q5"
   | "proposing"
   | "directions"
-  | "approved";
+  | "quota";
 
 type DraftDirection = {
   key: string;
@@ -71,8 +75,26 @@ const STEP_NUMBER: Record<Step, number> = {
   q5: 6,
   proposing: 7,
   directions: 7,
-  approved: 8,
+  quota: 8,
 };
+
+const QUOTA_OPTIONS = Array.from(
+  { length: WEEKLY_QUOTA_MAX - WEEKLY_QUOTA_MIN + 1 },
+  (_, index) => WEEKLY_QUOTA_MIN + index,
+);
+
+function browserTimezone(): string {
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return timezone && timezone.trim().length > 0 ? timezone : "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function piecesLabel(value: number): string {
+  return `${value} ${value === 1 ? "piece" : "pieces"}`;
+}
 
 const INPUT_CLASS =
   "w-full rounded-xl border border-border bg-card px-3.5 py-3 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground outline-none transition-colors focus-visible:border-primary focus-visible:ring-3 focus-visible:ring-primary/20";
@@ -121,10 +143,12 @@ export function OnboardingFlow({
   initialLanguage,
   initialAnswers,
   initialDirections = [],
+  initialQuota = null,
 }: {
   initialLanguage: LanguagePreference;
   initialAnswers: OnboardingAnswers;
   initialDirections?: ContentDirection[];
+  initialQuota?: number | null;
 }) {
   const router = useRouter();
   const draftKeyRef = useRef(0);
@@ -132,7 +156,7 @@ export function OnboardingFlow({
     initialDirections.length >= MIN_CONTENT_DIRECTIONS &&
     initialDirections.length <= MAX_CONTENT_DIRECTIONS;
   const [step, setStep] = useState<Step>(
-    hasInitialDirections ? "approved" : "language",
+    hasInitialDirections ? "quota" : "language",
   );
   const [language, setLanguage] = useState<LanguagePreference>(initialLanguage);
   const [answers, setAnswers] = useState<OnboardingAnswers>(() => ({
@@ -156,12 +180,50 @@ export function OnboardingFlow({
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
   const [approveError, setApproveError] = useState<string | null>(null);
+  const [quota, setQuota] = useState<number | null>(initialQuota);
+  const [quotaSuggestion, setQuotaSuggestion] =
+    useState<WeeklyQuotaSuggestion | null>(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
+  const [completing, setCompleting] = useState(false);
+  const [completeError, setCompleteError] = useState<string | null>(null);
+  const [quotaEdited, setQuotaEdited] = useState(initialQuota !== null);
+  const quotaEditedRef = useRef(initialQuota !== null);
+  const suggestionRequestedRef = useRef(false);
 
   const matchedLanguage = detectDominantLanguage(answers);
   const writingLanguage =
     language === "match_answers" ? matchedLanguage : language;
   const stepNumber = STEP_NUMBER[step];
   const progress = Math.round((stepNumber / TOTAL_STEPS) * 100);
+
+  const fetchQuotaSuggestion = useCallback(async () => {
+    setQuotaLoading(true);
+    setQuotaError(null);
+    try {
+      const result = await suggestWeeklyQuotaAction();
+      if (!result.ok) {
+        setQuotaError(result.error);
+        return;
+      }
+      setQuotaSuggestion(result.data);
+      if (!quotaEditedRef.current) {
+        setQuota(result.data.suggested);
+      }
+    } catch {
+      setQuotaError(
+        "We could not suggest a Weekly Quota. Pick a number from 1 to 7 or try again.",
+      );
+    } finally {
+      setQuotaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (step !== "quota" || suggestionRequestedRef.current) return;
+    suggestionRequestedRef.current = true;
+    void fetchQuotaSuggestion();
+  }, [step, fetchQuotaSuggestion]);
 
   function nextDraftKey(prefix: string): string {
     draftKeyRef.current += 1;
@@ -252,9 +314,9 @@ export function OnboardingFlow({
           description: direction.description,
         })),
       );
-      setStep("approved");
+      setStep("quota");
       toast.success("Content Directions saved", {
-        description: `${result.data.length} active Content Directions are ready for your Deck.`,
+        description: `${result.data.length} active Content Directions are ready. Choose your Weekly Quota next.`,
       });
       router.refresh();
     } catch {
@@ -263,6 +325,35 @@ export function OnboardingFlow({
       );
     } finally {
       setApproving(false);
+    }
+  }
+
+  async function handleComplete() {
+    if (quota === null || completing) return;
+    setCompleting(true);
+    setCompleteError(null);
+
+    try {
+      const result = await completeOnboardingAction({
+        quota,
+        timezone: browserTimezone(),
+      });
+      if (!result.ok) {
+        setCompleteError(result.error);
+        return;
+      }
+
+      toast.success("Onboarding complete", {
+        description: `Weekly Quota set to ${piecesLabel(quota)} per week. Your first Deck is ready when you are.`,
+      });
+      router.push("/today");
+      router.refresh();
+    } catch {
+      setCompleteError(
+        "We could not complete onboarding. Your answers are still saved — check your connection and try again.",
+      );
+    } finally {
+      setCompleting(false);
     }
   }
 
@@ -336,8 +427,8 @@ export function OnboardingFlow({
             ? `Step ${stepNumber} of ${TOTAL_STEPS} · Drafting directions`
             : step === "directions"
               ? `Step ${stepNumber} of ${TOTAL_STEPS} · Review directions`
-              : step === "approved"
-                ? `Step ${stepNumber} of ${TOTAL_STEPS} · Weekly Quota next`
+              : step === "quota"
+                ? `Step ${stepNumber} of ${TOTAL_STEPS} · Weekly Quota`
                 : `Step ${stepNumber} of ${TOTAL_STEPS}`}
         </p>
       </header>
@@ -892,112 +983,200 @@ export function OnboardingFlow({
           </div>
         )}
 
-        {step === "approved" && (
+        {step === "quota" && (
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-              Content Directions saved
+              Weekly Quota · Step 8 of 8
             </p>
             <h2 className="mt-2 font-serif text-2xl font-semibold leading-tight tracking-tight text-foreground sm:text-3xl">
-              Your Content Directions are saved.
+              How many pieces will you publish each week?
             </h2>
             <p className="mt-2.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              These {approvedDirections.length} active Content Directions will
-              shape every future Deck. They&apos;ll be here when you return
-              until you refresh them.
+              Your {approvedDirections.length} Content Directions are saved.
+              Pick from 1 to 7; only Published entries count toward your
+              Monday–Sunday local week.
             </p>
 
-            <ol className="mt-5 space-y-2.5">
-              <li className="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary/8 px-3.5 py-3">
-                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
-                  <Check aria-hidden="true" className="size-3" />
-                </span>
-                <div>
-                  <p className="text-sm font-semibold text-foreground">
-                    Language &amp; Onboarding Questions
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                    Saved. Language preference:{" "}
-                    {language === "match_answers"
-                      ? `Match my answers (${matchedLanguage})`
-                      : language}
-                    .
-                  </p>
-                </div>
-              </li>
-              <li className="flex items-start gap-3 rounded-xl border border-primary/25 bg-primary/8 px-3.5 py-3">
-                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
-                  <Check aria-hidden="true" className="size-3" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground">
-                    Content Directions · {approvedDirections.length} active
-                  </p>
-                  <ul className="mt-2 space-y-1.5">
-                    {approvedDirections.map((direction) => (
-                      <li
-                        key={direction.id}
-                        className="text-[11px] leading-relaxed text-muted-foreground"
+            <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px] lg:items-start">
+              <div>
+                <p
+                  id="onboarding-weekly-quota-label"
+                  className="text-xs font-semibold text-foreground"
+                >
+                  Pieces per week
+                </p>
+                <div
+                  role="group"
+                  aria-labelledby="onboarding-weekly-quota-label"
+                  className="mt-2.5 flex flex-wrap gap-2"
+                >
+                  {QUOTA_OPTIONS.map((value) => {
+                    const selected = quota === value;
+                    const suggested = quotaSuggestion?.suggested === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={selected}
+                        aria-label={`${piecesLabel(value)} per week`}
+                        onClick={() => {
+                          quotaEditedRef.current = true;
+                          setQuotaEdited(true);
+                          setCompleteError(null);
+                          setQuota(value);
+                        }}
+                        disabled={completing}
+                        className={cn(
+                          "relative grid size-11 place-items-center rounded-lg border text-base font-semibold transition-colors outline-none focus-visible:ring-3 focus-visible:ring-primary/25 disabled:opacity-60",
+                          selected
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background/60 text-foreground hover:border-primary/50",
+                        )}
                       >
-                        <span className="font-semibold text-foreground">
-                          {direction.name}
-                        </span>{" "}
-                        — {direction.description}
-                      </li>
-                    ))}
-                  </ul>
+                        {value}
+                        {suggested ? (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "absolute -right-1 -top-1 size-2.5 rounded-full ring-2",
+                              selected
+                                ? "bg-background ring-primary"
+                                : "bg-primary ring-background",
+                            )}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </div>
-              </li>
-              <li className="flex items-start gap-3 rounded-xl border border-border bg-background/50 px-3.5 py-3">
-                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border border-border bg-card text-muted-foreground">
-                  <Circle aria-hidden="true" className="size-2.5" />
-                </span>
-                <div>
-                  <p className="text-sm font-semibold text-foreground">
-                    Weekly Quota · Next step
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                    Last step — choose how many pieces you&apos;ll publish each
-                    week, from 1 to 7, before you enter Today.
-                  </p>
-                </div>
-              </li>
-            </ol>
+                <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+                  {quota === null ? (
+                    "Choose a number from 1 to 7."
+                  ) : (
+                    <>
+                      <span className="font-semibold text-foreground">
+                        {piecesLabel(quota)} per week.
+                      </span>{" "}
+                      {quotaEdited &&
+                      quotaSuggestion &&
+                      quota !== quotaSuggestion.suggested
+                        ? `You picked ${quota}; Sonder suggested ${quotaSuggestion.suggested}. Either is fine.`
+                        : "Pre-filled from Sonder's suggestion; change it if another number feels more realistic."}
+                    </>
+                  )}
+                </p>
+              </div>
 
-            <div className="mt-5 rounded-xl border border-primary/20 bg-primary/8 px-4 py-3 text-xs leading-relaxed text-foreground">
-              Onboarding is not complete yet. Next is your Weekly Quota; after
-              that Sonder can build your first Deck.
+              <div className="rounded-xl border border-border bg-background/60 p-4">
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+                  {quotaLoading
+                    ? "Sonder is suggesting"
+                    : quotaSuggestion
+                      ? `Sonder suggests ${quotaSuggestion.suggested}`
+                      : "Sonder's suggestion"}
+                </p>
+                {quotaLoading ? (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="mt-2 flex items-center gap-2 text-xs leading-relaxed text-muted-foreground"
+                  >
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="size-3.5 animate-spin text-primary"
+                    />
+                    Reading your platforms and goal…
+                  </p>
+                ) : quotaError ? (
+                  <div className="mt-2">
+                    <Alert
+                      role="alert"
+                      className="border-destructive/25 bg-destructive/5"
+                    >
+                      <AlertDescription className="text-xs leading-relaxed text-foreground">
+                        {quotaError}
+                      </AlertDescription>
+                    </Alert>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void fetchQuotaSuggestion()}
+                      disabled={quotaLoading || completing}
+                      className="mt-2.5 h-8 rounded-lg text-xs"
+                    >
+                      <RotateCcw aria-hidden="true" className="size-3.5" />
+                      Retry suggestion
+                    </Button>
+                  </div>
+                ) : quotaSuggestion ? (
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    {quotaSuggestion.reason} You can change your Weekly Quota
+                    later in Settings.
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    Pick any whole number from 1 to 7. You can change it later
+                    in Settings.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {completeError ? (
+              <Alert
+                role="alert"
+                className="mt-5 border-destructive/25 bg-destructive/5"
+              >
+                <AlertDescription className="text-sm text-foreground">
+                  {completeError}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="mt-6 rounded-xl border border-primary/20 bg-primary/8 px-4 py-3 text-xs leading-relaxed text-foreground">
+              Onboarding completes when you confirm your Weekly Quota. You can
+              change it any time in Settings.
             </div>
 
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setError(null);
-                    setStep("language");
-                  }}
-                  className={SECONDARY_BUTTON}
-                >
-                  <ArrowLeft aria-hidden="true" className="size-4" />
-                  Edit answers
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setApproveError(null);
-                    setStep("directions");
-                  }}
-                  className={SECONDARY_BUTTON}
-                >
-                  Edit Content Directions
-                </Button>
-              </div>
-              <span className="inline-flex items-center gap-2 rounded-full border border-border bg-background/60 px-3.5 py-2 text-xs font-medium text-muted-foreground">
-                <Circle aria-hidden="true" className="size-2.5" />
-                Weekly Quota next
-              </span>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setCompleteError(null);
+                  setDrafts(
+                    approvedDirections.map((direction, index) => ({
+                      key: `reopen-${direction.id}-${index}`,
+                      name: direction.name,
+                      description: direction.description,
+                    })),
+                  );
+                  setStep("directions");
+                }}
+                disabled={completing}
+                className={SECONDARY_BUTTON}
+              >
+                <ArrowLeft aria-hidden="true" className="size-4" />
+                Edit Content Directions
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void handleComplete()}
+                disabled={quota === null || completing}
+                aria-busy={completing}
+                className={PRIMARY_BUTTON}
+              >
+                {completing ? (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    className="size-4 animate-spin"
+                  />
+                ) : (
+                  <Check aria-hidden="true" className="size-4" />
+                )}
+                {completing ? "Completing…" : "Confirm Weekly Quota"}
+              </Button>
             </div>
           </div>
         )}

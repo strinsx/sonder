@@ -38,3 +38,29 @@ export async function updateLanguageAction(
     };
   }
 }
+
+export async function updateWeeklyQuotaAction(
+  quota: unknown,
+): Promise<ActionResult<{ weeklyQuota: number }>> {
+  const user = await requireUser();
+
+  try {
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const profile = await service.setWeeklyQuota(user.id, quota);
+
+    revalidatePath("/settings");
+    revalidatePath("/today");
+    return { ok: true, data: { weeklyQuota: profile.weeklyQuota as number } };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("updateWeeklyQuotaAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not save your Weekly Quota. Please try again.",
+    };
+  }
+}

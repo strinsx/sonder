@@ -12,6 +12,7 @@ import type {
   CreatorProfile,
   LanguagePreference,
   OnboardingAnswers,
+  WeeklyQuotaSuggestion,
 } from "@/lib/sonder/types";
 
 export type SaveOnboardingAnswersInput = {
@@ -110,6 +111,74 @@ export async function approveDirectionsAction(
       code: "INTERNAL_ERROR",
       error:
         "We could not save your Content Directions. Please try again.",
+    };
+  }
+}
+
+export async function suggestWeeklyQuotaAction(): Promise<
+  ActionResult<WeeklyQuotaSuggestion>
+> {
+  const user = await requireUser();
+
+  try {
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const suggestion = await service.suggestWeeklyQuota(user.id);
+    return { ok: true, data: suggestion };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("suggestWeeklyQuotaAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not suggest a Weekly Quota. Pick a number from 1 to 7 or try again.",
+    };
+  }
+}
+
+export type CompleteOnboardingInput = {
+  quota: unknown;
+  timezone: unknown;
+};
+
+export async function completeOnboardingAction(
+  input: CompleteOnboardingInput,
+): Promise<ActionResult<CreatorProfile>> {
+  const user = await requireUser();
+
+  try {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Weekly Quota and timezone must be submitted together.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const profile = await service.completeOnboarding(user.id, {
+      quota: input.quota,
+      timezone: input.timezone,
+    });
+
+    revalidatePath("/onboarding");
+    revalidatePath("/today");
+    revalidatePath("/settings");
+    return { ok: true, data: profile };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("completeOnboardingAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not complete onboarding. Your answers are still saved — please try again.",
     };
   }
 }

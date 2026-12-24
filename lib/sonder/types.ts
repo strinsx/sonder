@@ -317,6 +317,11 @@ export type PushSubscription = {
   createdAt: string;
 };
 
+export type WeeklyQuotaSuggestion = {
+  suggested: number;
+  reason: string;
+};
+
 export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; code?: string };

@@ -286,6 +286,10 @@ describe("Deck generation gate for active Content Directions", () => {
     );
 
     const three = await service.approveDirections(ALICE.id, PROPOSED.slice(0, 3));
+    await service.completeOnboarding(ALICE.id, {
+      quota: 3,
+      timezone: "UTC",
+    });
     expect(await service.assertCanGenerateDeck(ALICE.id)).toEqual(three);
 
     const five = await service.approveDirections(ALICE.id, [
@@ -309,6 +313,10 @@ describe("Deck generation gate for active Content Directions", () => {
       ALICE.id,
       PROPOSED.slice(0, 3),
     );
+    await service.completeOnboarding(ALICE.id, {
+      quota: 3,
+      timezone: "UTC",
+    });
 
     expect(await service.assertCanGenerateDeck(ALICE.id)).toEqual(three);
   });

@@ -7,11 +7,15 @@ import {
   DEFAULT_GEMINI_MODEL,
   GeminiContentProvider,
 } from "./gemini";
-import type {
-  ContentDirectionDraft,
-  GoalId,
-  OnboardingAnswers,
-  SupportedLanguage,
+import {
+  GOAL_LABELS,
+  WEEKLY_QUOTA_MAX,
+  WEEKLY_QUOTA_MIN,
+  type ContentDirectionDraft,
+  type GoalId,
+  type OnboardingAnswers,
+  type SupportedLanguage,
+  type WeeklyQuotaSuggestion,
 } from "./types";
 
 export {
@@ -20,6 +24,7 @@ export {
   TransientGenerationError,
 };
 export { DEFAULT_GEMINI_MODEL, GeminiContentProvider };
+export type { WeeklyQuotaSuggestion } from "./types";
 
 export type DirectionProposalInput = {
   answers: OnboardingAnswers;
@@ -28,14 +33,59 @@ export type DirectionProposalInput = {
   goal: GoalId | "";
 };
 
+export type WeeklyQuotaSuggestionInput = {
+  platforms: string[];
+  goal: GoalId | "";
+};
+
 /**
- * Provider-agnostic content generation boundary. Direction proposals are the
- * first use case; deck cards and embeddings join the same provider seam.
+ * Provider-agnostic content generation boundary. Direction proposals and
+ * Weekly Quota suggestions share the same seam; deck cards and embeddings
+ * join it in later tickets.
  */
 export interface ContentProvider {
   proposeDirections(
     input: DirectionProposalInput,
   ): Promise<ContentDirectionDraft[]>;
+  suggestWeeklyQuota(
+    input: WeeklyQuotaSuggestionInput,
+  ): Promise<WeeklyQuotaSuggestion>;
+}
+
+const QUOTA_BY_GOAL: Record<GoalId, number> = {
+  audience: 4,
+  authority: 3,
+  educate: 4,
+  entertain: 5,
+  community: 4,
+  customers: 2,
+};
+
+/**
+ * Deterministic Weekly Quota suggestion shared by the local/e2e provider and
+ * used as the fallback when a provider returns an invalid suggestion.
+ */
+export function suggestDeterministicWeeklyQuota(
+  input: WeeklyQuotaSuggestionInput,
+): WeeklyQuotaSuggestion {
+  const base = input.goal ? QUOTA_BY_GOAL[input.goal] : 3;
+  const platforms = new Set(
+    input.platforms
+      .map((platform) => platform.trim())
+      .filter((platform) => platform.length > 0),
+  );
+  let suggested = base;
+  if (platforms.size >= 4) {
+    suggested = Math.min(WEEKLY_QUOTA_MAX, base + 1);
+  } else if (platforms.size === 1) {
+    suggested = Math.max(WEEKLY_QUOTA_MIN, base - 1);
+  }
+  const goalLabel = input.goal ? GOAL_LABELS[input.goal] : "your goal";
+  const noun = platforms.size === 1 ? "platform" : "platforms";
+  return {
+    suggested: Math.min(WEEKLY_QUOTA_MAX, Math.max(WEEKLY_QUOTA_MIN, suggested)),
+    reason: `Suggested for ${goalLabel} across ${platforms.size} ${noun}.`,
+  };
 }
 
 export type DeterministicContentProviderOptions = {
@@ -281,6 +331,15 @@ export class DeterministicContentProvider implements ContentProvider {
     const directions =
       DETERMINISTIC_DIRECTIONS[input.language] ?? DETERMINISTIC_DIRECTIONS.English;
     return directions.map((direction) => ({ ...direction }));
+  }
+
+  async suggestWeeklyQuota(
+    input: WeeklyQuotaSuggestionInput,
+  ): Promise<WeeklyQuotaSuggestion> {
+    if (this.delayMs > 0) {
+      await this.sleep(this.delayMs);
+    }
+    return suggestDeterministicWeeklyQuota(input);
   }
 }
 

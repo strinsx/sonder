@@ -53,6 +53,7 @@ export default async function OnboardingPage(): Promise<ReactNode> {
           initialLanguage={profile.language}
           initialAnswers={profile.answers}
           initialDirections={activeDirections}
+          initialQuota={profile.weeklyQuota}
         />
       </main>
     </div>
