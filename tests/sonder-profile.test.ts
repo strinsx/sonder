@@ -141,6 +141,52 @@ describe("Creator profile use cases", () => {
     ).rejects.toBeInstanceOf(ValidationError);
   });
 
+  it("returns persisted onboarding answers and incomplete state before directions and quota", async () => {
+    const { service } = createTestService();
+    await service.ensureProfile(ALICE);
+
+    const initial = await service.getOnboardingState(ALICE.id);
+    expect(initial.isComplete).toBe(false);
+    expect(initial.profile.language).toBe("match_answers");
+    expect(initial.profile.answers).toEqual({
+      q1: "",
+      q2: "",
+      q3: "",
+      q4: "",
+      platforms: [],
+      otherPlatform: "",
+      goal: "",
+      notes: "",
+    });
+    expect(initial.profile.onboardedAt).toBeNull();
+
+    await service.updateAnswers(ALICE.id, {
+      language: "French",
+      answers: {
+        q1: "I teach ceramicists how to price their work.",
+        q2: "Independent studio potters.",
+        q3: "Pricing scripts they can reuse.",
+        q4: "Ten years running a profitable studio.",
+        platforms: ["Instagram", "YouTube"],
+        otherPlatform: "Substack",
+        goal: "customers",
+        notes: "Focus on seasonal drops.",
+      },
+    });
+
+    const saved = await service.getOnboardingState(ALICE.id);
+    expect(saved.isComplete).toBe(false);
+    expect(saved.profile.onboardedAt).toBeNull();
+    expect(saved.profile.language).toBe("French");
+    expect(saved.profile.answers.q1).toBe(
+      "I teach ceramicists how to price their work.",
+    );
+    expect(saved.profile.answers.platforms).toEqual(["Instagram", "YouTube"]);
+    expect(saved.profile.answers.otherPlatform).toBe("Substack");
+    expect(saved.profile.answers.goal).toBe("customers");
+    expect(saved.profile.answers.notes).toBe("Focus on seasonal drops.");
+  });
+
   it("rejects invalid Onboarding Answers shapes", async () => {
     const { service } = createTestService();
     await service.ensureProfile(ALICE);
@@ -162,6 +208,46 @@ describe("Creator profile use cases", () => {
         answers: { platforms: "Instagram" as never },
       }),
     ).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  it("keeps persisted answers and language intact when a save is rejected", async () => {
+    const { service } = createTestService();
+    await service.ensureProfile(ALICE);
+
+    await service.updateAnswers(ALICE.id, {
+      language: "German",
+      answers: {
+        q1: "Saved work",
+        platforms: ["LinkedIn"],
+        goal: "audience",
+      },
+    });
+
+    await expect(
+      service.updateAnswers(ALICE.id, {
+        language: "Klingon" as never,
+        answers: { q1: "Should not stick" },
+      }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      service.updateAnswers(ALICE.id, {
+        answers: { q1: "Should not stick", platforms: ["Myspace" as never] },
+      }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      service.updateAnswers(ALICE.id, {
+        answers: { q1: 42 as never },
+      }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      service.setLanguage(ALICE.id, "Elvish" as never),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    const state = await service.getOnboardingState(ALICE.id);
+    expect(state.profile.language).toBe("German");
+    expect(state.profile.answers.q1).toBe("Saved work");
+    expect(state.profile.answers.platforms).toEqual(["LinkedIn"]);
+    expect(state.profile.answers.goal).toBe("audience");
   });
 
   it("requires an existing profile before updates", async () => {

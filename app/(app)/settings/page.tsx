@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
-import { LogOut, Settings } from "lucide-react";
+import { LogOut } from "lucide-react";
 
 import { signOutAction } from "@/app/actions/auth";
 import { GoogleIcon } from "@/components/sonder/google-icon";
 import { PageIntro } from "@/components/sonder/page-intro";
-import { PlaceholderPanel } from "@/components/sonder/placeholder-panel";
+import { SettingsLanguage } from "@/components/sonder/settings-language";
+import { SettingsSection } from "@/components/sonder/settings-section";
 import { Button } from "@/components/ui/button";
 import { requireOnboardedProfile } from "@/lib/auth";
+import { detectDominantLanguage } from "@/lib/sonder/language";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -18,39 +20,41 @@ export default async function SettingsPage() {
   const { user, profile } = await requireOnboardedProfile();
   const displayName = profile.name ?? user.name ?? profile.email;
   const initial = displayName.charAt(0).toUpperCase();
+  const matchedLanguage = detectDominantLanguage(profile.answers);
 
   return (
     <>
       <PageIntro
         kicker="Settings"
         title="Your Sonder setup."
-        description="Shape the Content Directions, writing language, Weekly Quota, reminders, and account that sit behind every Deck."
+        description="Control the Content Directions, writing language, Weekly Quota, reminders, and account that sit behind every Deck. Each change asks for confirmation, then applies immediately."
       />
 
-      <section className="mt-8 border-t border-border pt-7">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="mt-0.5 font-mono text-[11px] text-primary">05</span>
-            <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-                Account
-              </p>
-              <h2 className="mt-1 font-serif text-xl font-semibold tracking-tight text-foreground">
-                Signed in with Google.
-              </h2>
-              <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-                Your Content Directions, Weekly Quota, and Content Journal
-                belong to this Google account.
-              </p>
-            </div>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-            <GoogleIcon className="size-3.5" />
-            Google
-          </span>
-        </div>
+      <SettingsSection
+        number="02"
+        kicker="Language"
+        title="Which language should Sonder write in?"
+        description="Applies to Content Directions, Content Ideas, replacements, and future Decks. Defaults to the dominant language of your Onboarding Answers, or pick an explicit language."
+        value={
+          profile.language === "match_answers"
+            ? `Match my answers · ${matchedLanguage}`
+            : profile.language
+        }
+      >
+        <SettingsLanguage
+          initialLanguage={profile.language}
+          matchedLanguage={matchedLanguage}
+        />
+      </SettingsSection>
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-4">
+      <SettingsSection
+        number="05"
+        kicker="Account"
+        title="Signed in with Google."
+        description="Your Content Directions, Weekly Quota, and Content Journal belong to this Google account."
+        value="Google"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-4">
           <div className="flex min-w-0 items-center gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/12 text-sm font-semibold text-primary ring-1 ring-primary/20">
               {initial}
@@ -78,13 +82,12 @@ export default async function SettingsPage() {
             </Button>
           </form>
         </div>
-      </section>
+      </SettingsSection>
 
-      <PlaceholderPanel
-        icon={Settings}
-        title="Settings"
-        description="Content Directions, language, Weekly Quota, and reminders and app settings will be managed here in upcoming slices."
-      />
+      <p className="mt-8 border-t border-border pt-5 text-xs leading-relaxed text-muted-foreground">
+        Content Directions, Weekly Quota, and Reminders &amp; app controls will
+        join this Settings ledger in upcoming updates.
+      </p>
     </>
   );
 }

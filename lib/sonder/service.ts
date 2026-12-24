@@ -47,7 +47,6 @@ export function createSonderService(deps: SonderServiceDeps) {
   async function ensureProfile(user: SessionUser): Promise<CreatorProfile> {
     const sessionUser = validateSessionUser(user);
     const existing = await repo.getProfile(sessionUser.id);
-    const now = nowIso();
 
     if (existing) {
       if (
@@ -58,12 +57,13 @@ export function createSonderService(deps: SonderServiceDeps) {
           ...existing,
           email: sessionUser.email,
           name: sessionUser.name,
-          updatedAt: now,
+          updatedAt: nowIso(),
         });
       }
       return existing;
     }
 
+    const now = nowIso();
     const blank: CreatorProfile = {
       id: sessionUser.id,
       email: sessionUser.email,
@@ -144,6 +144,14 @@ export function createSonderService(deps: SonderServiceDeps) {
     return Boolean(profile?.onboardedAt);
   }
 
+  async function getOnboardingState(creatorId: string): Promise<{
+    profile: CreatorProfile;
+    isComplete: boolean;
+  }> {
+    const profile = await requireProfile(creatorId);
+    return { profile, isComplete: Boolean(profile.onboardedAt) };
+  }
+
   // Keeps the injected id generator available for the remaining use cases
   // that later tickets add to this service.
   void ids;
@@ -151,6 +159,7 @@ export function createSonderService(deps: SonderServiceDeps) {
   return {
     ensureProfile,
     getProfile,
+    getOnboardingState,
     updateAnswers,
     setLanguage,
     updateLanguage: setLanguage,
