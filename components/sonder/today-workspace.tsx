@@ -13,24 +13,30 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock3,
+  Lock,
+  LockKeyhole,
   RefreshCw,
   Sparkles,
   Sun,
+  WifiOff,
 } from "lucide-react";
 
 import {
   getTodayStateAction,
+  lockIdeaAction,
   reportTimezoneAction,
   startDeckAction,
   updateLastViewedIndexAction,
 } from "@/app/actions/today";
+import { CommitmentCountdown } from "@/components/sonder/commitment-timer";
+import { CommitmentDialog } from "@/components/sonder/commitment-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import type { TodayState } from "@/lib/sonder/service";
 import { formatLocalDate } from "@/lib/sonder/time";
-import type { Deck, IdeaCard } from "@/lib/sonder/types";
+import type { Commitment, Deck, IdeaCard } from "@/lib/sonder/types";
 
 type Failure = {
   message: string;
@@ -39,6 +45,9 @@ type Failure = {
 
 const SWIPE_THRESHOLD_PX = 64;
 const DRAG_AXIS_START_PX = 8;
+const HOLD_DURATION_MS = 1000;
+const PROGRESS_RING_RADIUS = 18;
+const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RING_RADIUS;
 
 function browserTimezone(): string {
   try {
@@ -192,12 +201,104 @@ function FailureNotice({
   );
 }
 
-function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
+function TodayCommitmentIndicator({
+  commitment,
+  onOpen,
+}: {
+  commitment: Commitment;
+  onOpen: () => void;
+}) {
+  const active = commitment.status === "active";
+  const idea = commitment.ideaSnapshot;
+
+  return (
+    <section
+      data-testid="commitment-timer-indicator"
+      data-commitment-status={commitment.status}
+      aria-label="Today's Commitment"
+      className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/10 px-4 py-3"
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-primary/20 bg-card text-primary">
+          <LockKeyhole aria-hidden="true" className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+            {active ? "Active Commitment" : `Commitment ${commitment.status}`}
+          </p>
+          <p className="truncate text-sm font-medium text-foreground">
+            {idea.hook}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {commitment.directionSnapshot.name || idea.directionName}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {active ? (
+          <span className="inline-flex items-center gap-2 rounded-lg border border-primary/20 bg-card px-3 py-2 text-xs text-muted-foreground">
+            <Clock3 aria-hidden="true" className="size-3.5 text-primary" />
+            <span>Deadline in</span>
+            <CommitmentCountdown
+              deadlineAt={commitment.deadlineAt}
+              testId="today-commitment-countdown"
+              className="font-semibold text-primary"
+            />
+          </span>
+        ) : (
+          <span className="rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-muted-foreground">
+            Closed for today
+          </span>
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="commitment-view-button"
+          onClick={onOpen}
+          className="h-9 rounded-xl border-border bg-card px-3 text-xs font-medium"
+        >
+          View
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+type ActiveHold = {
+  source: "pointer" | "keyboard";
+  pointerId: number | null;
+  cardId: string;
+  startedAt: number;
+  raf: number | null;
+  timeout: number | null;
+  completed: boolean;
+};
+
+function DeckBrowser({
+  deck,
+  cards,
+  commitment,
+  canLock,
+  lockDisabledReason,
+  onLocked,
+}: {
+  deck: Deck;
+  cards: IdeaCard[];
+  commitment: Commitment | null;
+  canLock: boolean;
+  lockDisabledReason: string | null;
+  onLocked: (state: TodayState) => void;
+}) {
   const initialIndex = clampIndex(deck.lastViewedIndex, cards.length);
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
+  const [holding, setHolding] = useState(false);
+  const [holdProgress, setHoldProgress] = useState(0);
+  const [locking, setLocking] = useState(false);
+  const [lockError, setLockError] = useState<Failure | null>(null);
 
   const currentIndexRef = useRef(initialIndex);
   const desiredIndexRef = useRef(initialIndex);
@@ -211,13 +312,205 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
   } | null>(null);
   const dragAxisRef = useRef<"x" | "y" | null>(null);
   const dragXRef = useRef(0);
+  const holdRef = useRef<ActiveHold | null>(null);
+  const lockInFlightRef = useRef(false);
+  const canLockRef = useRef(canLock);
+  const lockingRef = useRef(locking);
+
+  useEffect(() => {
+    canLockRef.current = canLock;
+  }, [canLock]);
+
+  useEffect(() => {
+    lockingRef.current = locking;
+  }, [locking]);
+
+  const card = cards[currentIndex];
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      const hold = holdRef.current;
+      if (hold) {
+        if (hold.raf !== null) cancelAnimationFrame(hold.raf);
+        if (hold.timeout !== null) window.clearTimeout(hold.timeout);
+        holdRef.current = null;
+      }
     };
   }, []);
+
+  const clearHoldResources = useCallback(() => {
+    const hold = holdRef.current;
+    if (!hold) return;
+    if (hold.raf !== null) cancelAnimationFrame(hold.raf);
+    if (hold.timeout !== null) window.clearTimeout(hold.timeout);
+    hold.raf = null;
+    hold.timeout = null;
+  }, []);
+
+  const cancelHold = useCallback(() => {
+    const hold = holdRef.current;
+    if (!hold || hold.completed) return;
+    clearHoldResources();
+    holdRef.current = null;
+    if (mountedRef.current) {
+      setHolding(false);
+      setHoldProgress(0);
+    }
+  }, [clearHoldResources]);
+
+  const completeHold = useCallback(
+    async (hold: ActiveHold, targetCard: IdeaCard) => {
+      if (holdRef.current !== hold || hold.completed) return;
+      hold.completed = true;
+      clearHoldResources();
+      setHoldProgress(1);
+      setHolding(false);
+
+      // A completed hold must not also register as a Swipe Navigation drag.
+      dragStartRef.current = null;
+      dragAxisRef.current = null;
+      dragXRef.current = 0;
+      setDragX(0);
+      setDragging(false);
+
+      if (
+        !canLockRef.current ||
+        targetCard.state !== "available" ||
+        lockInFlightRef.current
+      ) {
+        holdRef.current = null;
+        setHoldProgress(0);
+        return;
+      }
+
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.vibrate === "function"
+      ) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // Haptics are best-effort and unsupported in many browsers.
+        }
+      }
+
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        holdRef.current = null;
+        setHoldProgress(0);
+        setLockError({
+          code: "OFFLINE",
+          message:
+            "You're offline. Reconnect to Lock this Content Idea — nothing was saved.",
+        });
+        return;
+      }
+
+      lockInFlightRef.current = true;
+      setLocking(true);
+      setLockError(null);
+      try {
+        const result = await lockIdeaAction(
+          deck.id,
+          targetCard.id,
+          browserTimezone(),
+        );
+        if (!result.ok) {
+          setLockError({ code: result.code, message: result.error });
+          return;
+        }
+        onLocked(result.data);
+      } catch {
+        // The transport dropped before we could read the result. Re-read
+        // persisted state so we never report failure if the Lock succeeded.
+        let reconciled = false;
+        try {
+          const refreshed = await getTodayStateAction(browserTimezone());
+          if (
+            refreshed.ok &&
+            refreshed.data.commitment?.ideaCardId === targetCard.id
+          ) {
+            onLocked(refreshed.data);
+            reconciled = true;
+          }
+        } catch {
+          // Still unreachable; show the offline state below.
+        }
+        if (!reconciled) {
+          setLockError({
+            code: "OFFLINE",
+            message:
+              "We couldn't reach Sonder. You appear to be offline — nothing was Locked. Please try again.",
+          });
+        }
+      } finally {
+        lockInFlightRef.current = false;
+        holdRef.current = null;
+        if (mountedRef.current) {
+          setLocking(false);
+          setHoldProgress(0);
+          setHolding(false);
+        }
+      }
+    },
+    [clearHoldResources, deck.id, onLocked],
+  );
+
+  const startHold = useCallback(
+    (
+      targetCard: IdeaCard,
+      source: ActiveHold["source"],
+      pointerId: number | null = null,
+    ) => {
+      if (
+        !canLockRef.current ||
+        lockingRef.current ||
+        targetCard.state !== "available" ||
+        holdRef.current
+      ) {
+        return;
+      }
+      setLockError(null);
+      setHolding(true);
+      setHoldProgress(0);
+      const hold: ActiveHold = {
+        source,
+        pointerId,
+        cardId: targetCard.id,
+        startedAt: performance.now(),
+        raf: null,
+        timeout: null,
+        completed: false,
+      };
+      holdRef.current = hold;
+
+      const tick = () => {
+        if (holdRef.current !== hold || hold.completed) return;
+        const elapsed = performance.now() - hold.startedAt;
+        const progress = Math.min(1, elapsed / HOLD_DURATION_MS);
+        setHoldProgress(progress);
+        if (progress < 1) {
+          hold.raf = requestAnimationFrame(tick);
+        }
+      };
+      hold.raf = requestAnimationFrame(tick);
+      hold.timeout = window.setTimeout(() => {
+        void completeHold(hold, targetCard);
+      }, HOLD_DURATION_MS);
+    },
+    [completeHold],
+  );
+
+  useEffect(() => {
+    if (!canLock) cancelHold();
+  }, [canLock, cancelHold]);
+
+  useEffect(() => {
+    if (holdRef.current && holdRef.current.cardId !== card?.id) {
+      cancelHold();
+    }
+  }, [card?.id, cancelHold]);
 
   const flushPersist = useCallback(async () => {
     if (writeInFlightRef.current) return;
@@ -255,16 +548,18 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
     (nextIndex: number) => {
       const clamped = clampIndex(nextIndex, cards.length);
       if (clamped === currentIndexRef.current) return;
+      cancelHold();
       currentIndexRef.current = clamped;
       desiredIndexRef.current = clamped;
       setCurrentIndex(clamped);
       setPersistError(null);
+      setLockError(null);
       dragXRef.current = 0;
       setDragX(0);
       setDragging(false);
       void flushPersist();
     },
-    [cards.length, flushPersist],
+    [cancelHold, cards.length, flushPersist],
   );
 
   const goNext = useCallback(() => {
@@ -301,6 +596,7 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
   }, [goNext, goPrev]);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLElement>) {
+    if (!card || locking) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("button, a, input, textarea, select")) return;
@@ -317,6 +613,7 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
     } catch {
       // Pointer capture is a progressive enhancement for reliable drag end.
     }
+    startHold(card, "pointer", event.pointerId);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLElement>) {
@@ -325,6 +622,22 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
 
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
+
+    if (holdRef.current && !holdRef.current.completed) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const outsideCard =
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom;
+      if (
+        outsideCard ||
+        Math.abs(dx) >= DRAG_AXIS_START_PX ||
+        Math.abs(dy) >= DRAG_AXIS_START_PX
+      ) {
+        cancelHold();
+      }
+    }
 
     if (dragAxisRef.current === null) {
       if (
@@ -346,6 +659,7 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
     event: ReactPointerEvent<HTMLElement>,
     cancelled: boolean,
   ) {
+    cancelHold();
     const start = dragStartRef.current;
     if (!start || start.pointerId !== event.pointerId) return;
     dragStartRef.current = null;
@@ -375,7 +689,42 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
     }
   }
 
-  const card = cards[currentIndex];
+  function handleLockButtonPointerDown(
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) {
+    if (!card || locking) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.stopPropagation();
+    startHold(card, "pointer", event.pointerId);
+  }
+
+  function handleLockButtonCancel(
+    event?: ReactPointerEvent<HTMLButtonElement>,
+  ) {
+    event?.stopPropagation();
+    cancelHold();
+  }
+
+  function handleLockButtonKeyDown(
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) {
+    if (!card || locking) return;
+    if (event.key !== " " && event.key !== "Enter") return;
+    if (event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    startHold(card, "keyboard");
+  }
+
+  function handleLockButtonKeyUp(
+    event: React.KeyboardEvent<HTMLButtonElement>,
+  ) {
+    if (event.key !== " " && event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelHold();
+  }
+
   if (!card) return null;
 
   const isFirst = currentIndex <= 0;
@@ -384,12 +733,17 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
     dragX === 0
       ? "translate3d(0, 0, 0)"
       : `translate3d(${dragX}px, 0, 0) rotate(${dragX / 42}deg)`;
+  const cardLockable =
+    canLock && card.state === "available" && !locking && !commitment;
+  const ringVisible = holding || locking;
+  const ringProgress = locking ? 1 : holdProgress;
+  const offlineError = lockError?.code === "OFFLINE";
 
   return (
     <section
       data-testid="today-deck"
       aria-label="Today's Deck"
-      className="mt-8"
+      className="mt-6"
     >
       <div className="mx-auto w-full max-w-2xl">
         <div className="flex items-center justify-between gap-3 px-1 pb-3">
@@ -405,6 +759,19 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
             {currentIndex + 1} of {cards.length}
           </span>
         </div>
+
+        {!canLock && lockDisabledReason ? (
+          <div
+            data-testid="lock-disabled-banner"
+            className="mb-4 flex items-start gap-2.5 rounded-xl border border-border bg-card px-4 py-3 text-xs leading-relaxed text-muted-foreground"
+          >
+            <LockKeyhole
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-primary"
+            />
+            <p>{lockDisabledReason}</p>
+          </div>
+        ) : null}
 
         <div className="relative">
           <div
@@ -423,10 +790,22 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
             data-card-position={card.position}
             data-card-index={currentIndex}
             data-card-state={card.state}
+            data-lock-disabled={!canLock ? "true" : "false"}
+            data-holding={holding ? "true" : "false"}
+            data-locking={locking ? "true" : "false"}
+            aria-busy={locking || undefined}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
-            onPointerUp={(event) => endPointerDrag(event, false)}
-            onPointerCancel={(event) => endPointerDrag(event, true)}
+            onPointerUp={(event) => {
+              cancelHold();
+              endPointerDrag(event, false);
+            }}
+            onPointerCancel={(event) => {
+              cancelHold();
+              endPointerDrag(event, true);
+            }}
+            onPointerLeave={() => cancelHold()}
+            onContextMenu={(event) => event.preventDefault()}
             style={{ transform: dragTransform }}
             className={`relative touch-pan-y select-none rounded-[2rem] border border-border bg-card p-6 shadow-[0_28px_60px_-42px_rgba(43,36,55,0.45)] sm:p-8 ${
               dragging
@@ -434,6 +813,59 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
                 : "cursor-grab transition-transform duration-200 ease-out"
             }`}
           >
+            {ringVisible ? (
+              <div
+                data-testid="lock-progress-ring"
+                role="progressbar"
+                aria-label={
+                  locking ? "Locking Content Idea" : "Hold to Lock progress"
+                }
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(ringProgress * 100)}
+                className="pointer-events-none absolute right-5 top-5 z-10 grid size-12 place-items-center rounded-full bg-card/95 shadow-[0_10px_30px_-16px_rgba(43,36,55,0.6)] sm:right-7 sm:top-7"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 44 44"
+                  className="absolute inset-0 size-full -rotate-90"
+                >
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={PROGRESS_RING_RADIUS}
+                    fill="none"
+                    strokeWidth="3.5"
+                    className="stroke-border"
+                  />
+                  <circle
+                    cx="22"
+                    cy="22"
+                    r={PROGRESS_RING_RADIUS}
+                    fill="none"
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                    strokeDasharray={PROGRESS_RING_CIRCUMFERENCE}
+                    strokeDashoffset={
+                      PROGRESS_RING_CIRCUMFERENCE * (1 - ringProgress)
+                    }
+                    className="stroke-primary transition-[stroke-dashoffset] duration-75 ease-linear"
+                  />
+                </svg>
+                {locking ? (
+                  <Spinner
+                    aria-hidden="true"
+                    className="relative size-4 text-primary"
+                  />
+                ) : (
+                  <Lock
+                    aria-hidden="true"
+                    className="relative size-4 text-primary"
+                  />
+                )}
+              </div>
+            ) : null}
+
             <div className="flex items-center justify-between gap-3">
               <span
                 data-testid="idea-card-direction"
@@ -445,6 +877,13 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
                 {String(card.position + 1).padStart(2, "0")}
               </span>
             </div>
+
+            {card.state === "locked" ? (
+              <p className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary">
+                <Lock aria-hidden="true" className="size-3" />
+                Locked for today
+              </p>
+            ) : null}
 
             <p className="mt-6 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
               Hook
@@ -480,8 +919,103 @@ function DeckBrowser({ deck, cards }: { deck: Deck; cards: IdeaCard[] }) {
                 {card.platform}
               </span>
             </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+              <Button
+                type="button"
+                data-testid="lock-hold-button"
+                variant={cardLockable ? "default" : "outline"}
+                disabled={!cardLockable}
+                aria-busy={locking || undefined}
+                aria-label={
+                  locking
+                    ? "Locking Content Idea"
+                    : cardLockable
+                      ? "Hold to Lock this Content Idea"
+                      : "Locking is disabled for today"
+                }
+                onPointerDown={handleLockButtonPointerDown}
+                onPointerUp={handleLockButtonCancel}
+                onPointerLeave={handleLockButtonCancel}
+                onPointerCancel={handleLockButtonCancel}
+                onKeyDown={handleLockButtonKeyDown}
+                onKeyUp={handleLockButtonKeyUp}
+                onBlur={() => {
+                  // A pointer hold on the card can blur the previously focused
+                  // Lock button; only keyboard holds cancel on blur.
+                  if (holdRef.current?.source === "keyboard") cancelHold();
+                }}
+                onContextMenu={(event) => event.preventDefault()}
+                className="h-10 rounded-xl px-4 text-sm font-medium"
+              >
+                {locking ? (
+                  <Spinner aria-hidden="true" className="size-4" />
+                ) : (
+                  <Lock aria-hidden="true" className="size-4" />
+                )}
+                {locking
+                  ? "Locking..."
+                  : cardLockable
+                    ? "Hold to Lock"
+                    : "Locking disabled"}
+              </Button>
+              <span
+                data-testid={
+                  !cardLockable && !locking ? "lock-disabled-state" : undefined
+                }
+                className="text-xs leading-relaxed text-muted-foreground"
+              >
+                {locking
+                  ? "Saving your Commitment..."
+                  : cardLockable
+                    ? "Hold for 1 second — release early to cancel."
+                    : card.state === "locked"
+                      ? "This Content Idea is Locked for today."
+                      : "Locking another idea is disabled until tomorrow."}
+              </span>
+            </div>
           </article>
         </div>
+
+        {locking ? (
+          <p
+            role="status"
+            data-testid="lock-loading"
+            className="mx-auto mt-3 flex max-w-2xl items-center justify-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-sm text-muted-foreground"
+          >
+            <Spinner aria-hidden="true" className="size-4 text-primary" />
+            Locking your Content Idea...
+          </p>
+        ) : null}
+
+        {lockError ? (
+          <div
+            role="alert"
+            data-testid={offlineError ? "lock-offline-error" : "lock-error"}
+            data-code={lockError.code ?? "ERROR"}
+            className="mx-auto mt-3 flex max-w-2xl items-start gap-2.5 rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-foreground"
+          >
+            {offlineError ? (
+              <WifiOff
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0 text-destructive"
+              />
+            ) : (
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0 text-destructive"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="font-medium">
+                {offlineError ? "You're offline" : "Couldn't Lock this idea"}
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {lockError.message}
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         {persistError ? (
           <p
@@ -546,6 +1080,7 @@ export function TodayWorkspace({
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [syncingTimezone, setSyncingTimezone] = useState(false);
+  const [commitmentDialogOpen, setCommitmentDialogOpen] = useState(false);
 
   useEffect(() => {
     const timezone = browserTimezone();
@@ -597,6 +1132,16 @@ export function TodayWorkspace({
     }
   }
 
+  const handleLocked = useCallback(
+    (nextState: TodayState) => {
+      setToday(nextState);
+      setFailure(null);
+      setCommitmentDialogOpen(true);
+      router.refresh();
+    },
+    [router],
+  );
+
   const formattedDate = formatLocalDate(today.localDay);
   const hasDeck =
     Boolean(today.deck) && today.cards.length > 0 && today.deck !== null;
@@ -606,7 +1151,9 @@ export function TodayWorkspace({
       data-testid="today-workspace"
       data-local-day={today.localDay}
       data-commitment-id={today.commitment?.id ?? ""}
+      data-commitment-status={today.commitment?.status ?? ""}
       data-day-outcome={today.dayOutcome?.outcome ?? ""}
+      data-can-lock={today.canLock ? "true" : "false"}
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -630,6 +1177,13 @@ export function TodayWorkspace({
         ) : null}
       </header>
 
+      {today.commitment ? (
+        <TodayCommitmentIndicator
+          commitment={today.commitment}
+          onOpen={() => setCommitmentDialogOpen(true)}
+        />
+      ) : null}
+
       {starting || syncingTimezone ? <LoadingDeck /> : null}
 
       {!starting && !syncingTimezone && failure ? (
@@ -644,8 +1198,22 @@ export function TodayWorkspace({
       ) : null}
 
       {!starting && !syncingTimezone && !failure && hasDeck && today.deck ? (
-        <DeckBrowser key={today.deck.id} deck={today.deck} cards={today.cards} />
+        <DeckBrowser
+          key={today.deck.id}
+          deck={today.deck}
+          cards={today.cards}
+          commitment={today.commitment}
+          canLock={today.canLock}
+          lockDisabledReason={today.lockDisabledReason}
+          onLocked={handleLocked}
+        />
       ) : null}
+
+      <CommitmentDialog
+        commitment={today.commitment}
+        open={commitmentDialogOpen && today.commitment !== null}
+        onOpenChange={setCommitmentDialogOpen}
+      />
     </div>
   );
 }

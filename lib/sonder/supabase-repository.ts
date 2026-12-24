@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  ListCommitmentsOptions,
   ListContentDirectionsOptions,
   SonderRepository,
 } from "./repository";
@@ -307,6 +308,38 @@ export class SupabaseRepository implements SonderRepository {
     return ((data ?? []) as IdeaCardRow[]).map(ideaCardFromRow);
   }
 
+  async updateIdeaCard(card: IdeaCard): Promise<IdeaCard> {
+    const { data, error } = await this.client
+      .from("idea_cards")
+      .update({
+        direction_id: card.directionId,
+        direction_name: card.directionName,
+        hook: card.hook,
+        angle: card.angle,
+        format: card.format,
+        platform: card.platform,
+        position: card.position,
+        embedding: card.embedding,
+        state: card.state,
+        is_fresh: card.isFresh,
+        updated_at: card.updatedAt,
+      })
+      .eq("id", card.id)
+      .eq("creator_id", card.creatorId)
+      .select("*")
+      .maybeSingle<IdeaCardRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+      throw error;
+    }
+    if (!data) throw new NotFoundError("Content Idea not found.");
+    return ideaCardFromRow(data);
+  }
+
   async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
     const { data, error } = await this.client
       .from("decks")
@@ -373,6 +406,20 @@ export class SupabaseRepository implements SonderRepository {
     await this.insertDeckWithCards(deck, cards);
   }
 
+  async getCommitment(
+    creatorId: string,
+    commitmentId: string,
+  ): Promise<Commitment | null> {
+    const { data, error } = await this.client
+      .from("commitments")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("id", commitmentId)
+      .maybeSingle<CommitmentRow>();
+    if (error) throw error;
+    return data ? commitmentFromRow(data) : null;
+  }
+
   async getCommitmentForLocalDay(
     creatorId: string,
     localDay: string,
@@ -385,6 +432,76 @@ export class SupabaseRepository implements SonderRepository {
       .maybeSingle<CommitmentRow>();
     if (error) throw error;
     return data ? commitmentFromRow(data) : null;
+  }
+
+  async listCommitments(
+    creatorId: string,
+    options: ListCommitmentsOptions = {},
+  ): Promise<Commitment[]> {
+    let query = this.client
+      .from("commitments")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.status) {
+      query = query.eq("status", options.status);
+    }
+    const { data, error } = await query
+      .order("local_day", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as CommitmentRow[]).map(commitmentFromRow);
+  }
+
+  async insertCommitment(commitment: Commitment): Promise<Commitment> {
+    const { data, error } = await this.client
+      .from("commitments")
+      .insert(commitmentToRow(commitment))
+      .select("*")
+      .single<CommitmentRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Commitment already exists for this Creator and Local Day.",
+        );
+      }
+      throw error;
+    }
+    return commitmentFromRow(data);
+  }
+
+  async updateCommitment(commitment: Commitment): Promise<Commitment> {
+    const { data, error } = await this.client
+      .from("commitments")
+      .update({
+        deck_id: commitment.deckId,
+        local_day: commitment.localDay,
+        idea_card_id: commitment.ideaCardId,
+        direction_id: commitment.directionId,
+        idea_snapshot: commitment.ideaSnapshot,
+        direction_snapshot: commitment.directionSnapshot,
+        locked_at: commitment.lockedAt,
+        deadline_at: commitment.deadlineAt,
+        status: commitment.status,
+        resolved_at: commitment.resolvedAt,
+        publish_note_or_link: commitment.publishNoteOrLink,
+        three_hour_reminder_sent_at: commitment.threeHourReminderSentAt,
+        updated_at: commitment.updatedAt,
+      })
+      .eq("id", commitment.id)
+      .eq("creator_id", commitment.creatorId)
+      .select("*")
+      .maybeSingle<CommitmentRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Commitment already exists for this Creator and Local Day.",
+        );
+      }
+      throw error;
+    }
+    if (!data) throw new NotFoundError("Commitment not found.");
+    return commitmentFromRow(data);
   }
 
   async getDayOutcomeForLocalDay(
@@ -481,6 +598,27 @@ function ideaCardFromRow(row: IdeaCardRow): IdeaCard {
     isFresh: row.is_fresh,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function commitmentToRow(commitment: Commitment): CommitmentRow {
+  return {
+    id: commitment.id,
+    creator_id: commitment.creatorId,
+    deck_id: commitment.deckId,
+    local_day: commitment.localDay,
+    idea_card_id: commitment.ideaCardId,
+    direction_id: commitment.directionId,
+    idea_snapshot: commitment.ideaSnapshot,
+    direction_snapshot: commitment.directionSnapshot,
+    locked_at: commitment.lockedAt,
+    deadline_at: commitment.deadlineAt,
+    status: commitment.status,
+    resolved_at: commitment.resolvedAt,
+    publish_note_or_link: commitment.publishNoteOrLink,
+    three_hour_reminder_sent_at: commitment.threeHourReminderSentAt,
+    created_at: commitment.createdAt,
+    updated_at: commitment.updatedAt,
   };
 }
 

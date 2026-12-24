@@ -1,16 +1,19 @@
 import type { ReactNode } from "react";
 
 import { AccountMenu } from "@/components/sonder/account-menu";
+import { AppShellCommitmentTimer } from "@/components/sonder/app-shell-commitment-timer";
 import { BrandLink } from "@/components/sonder/brand";
 import { DesktopNav, MobileBottomNav } from "@/components/sonder/app-nav";
-import type { SessionUser } from "@/lib/sonder/types";
+import type { Commitment, SessionUser } from "@/lib/sonder/types";
 
 export function AppShell({
   children,
   user,
+  activeCommitment = null,
 }: {
   children: ReactNode;
   user?: SessionUser;
+  activeCommitment?: Commitment | null;
 }) {
   return (
     <div className="flex min-h-dvh flex-col bg-background">
@@ -37,6 +40,14 @@ export function AppShell({
         <BrandLink />
         {user ? <AccountMenu name={user.name} email={user.email} /> : null}
       </header>
+
+      {activeCommitment ? (
+        <div className="border-b border-border bg-primary/5">
+          <div className="mx-auto flex max-w-5xl items-center px-4 py-1.5 sm:px-6">
+            <AppShellCommitmentTimer commitment={activeCommitment} />
+          </div>
+        </div>
+      ) : null}
 
       <main
         id="main-content"
