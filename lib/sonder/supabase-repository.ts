@@ -265,6 +265,34 @@ export class SupabaseRepository implements SonderRepository {
     return data ? deckFromRow(data) : null;
   }
 
+  async getDeck(creatorId: string, deckId: string): Promise<Deck | null> {
+    const { data, error } = await this.client
+      .from("decks")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("id", deckId)
+      .maybeSingle<DeckRow>();
+    if (error) throw error;
+    return data ? deckFromRow(data) : null;
+  }
+
+  async updateDeckLastViewedIndex(
+    creatorId: string,
+    deckId: string,
+    lastViewedIndex: number,
+  ): Promise<Deck> {
+    const { data, error } = await this.client
+      .from("decks")
+      .update({ last_viewed_index: lastViewedIndex })
+      .eq("id", deckId)
+      .eq("creator_id", creatorId)
+      .select("*")
+      .maybeSingle<DeckRow>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Deck not found.");
+    return deckFromRow(data);
+  }
+
   async listIdeaCards(
     creatorId: string,
     deckId: string,

@@ -111,6 +111,10 @@ const PERSISTENT_DECK_FAILURE_MESSAGE =
 const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 
+function sortCardsByPosition(cards: IdeaCard[]): IdeaCard[] {
+  return [...cards].sort((a, b) => a.position - b.position);
+}
+
 export function createSonderService(deps: SonderServiceDeps) {
   const { repo } = deps;
   const provider = deps.provider ?? new DeterministicContentProvider();
@@ -708,7 +712,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     let cards: IdeaCard[] = [];
     if (cached && isDeckReusable(cached, localDay, now)) {
       deck = cached;
-      cards = await repo.listIdeaCards(profile.id, cached.id);
+      cards = sortCardsByPosition(
+        await repo.listIdeaCards(profile.id, cached.id),
+      );
     }
     const [commitment, dayOutcome] = await Promise.all([
       repo.getCommitmentForLocalDay(profile.id, localDay),
@@ -737,6 +743,31 @@ export function createSonderService(deps: SonderServiceDeps) {
     return loadTodayState(profile, timezone, directions, clock());
   }
 
+  async function updateLastViewedIndex(
+    creatorId: string,
+    deckId: string,
+    index: number,
+  ): Promise<Deck> {
+    await requireProfile(creatorId);
+    if (typeof deckId !== "string" || deckId.trim().length === 0) {
+      throw new ValidationError("A Deck id is required.");
+    }
+    if (typeof index !== "number" || !Number.isFinite(index)) {
+      throw new ValidationError("Last-viewed index must be a number.");
+    }
+    const deck = await repo.getDeck(creatorId, deckId);
+    if (!deck) {
+      throw new NotFoundError("Deck not found.");
+    }
+    const cards = await repo.listIdeaCards(creatorId, deckId);
+    const maxIndex = Math.max(0, cards.length - 1);
+    const clampedIndex = Math.min(maxIndex, Math.max(0, Math.trunc(index)));
+    if (clampedIndex === deck.lastViewedIndex) {
+      return deck;
+    }
+    return repo.updateDeckLastViewedIndex(creatorId, deckId, clampedIndex);
+  }
+
   async function startDeck(
     creatorId: string,
     options?: TodayTimezoneOptions,
@@ -762,7 +793,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     const localDay = localDayString(now, timezone);
     const cached = await repo.getDeckForLocalDay(creatorId, localDay);
     if (cached && isDeckReusable(cached, localDay, now)) {
-      const cards = await repo.listIdeaCards(creatorId, cached.id);
+      const cards = sortCardsByPosition(
+        await repo.listIdeaCards(creatorId, cached.id),
+      );
       const [commitment, dayOutcome] = await Promise.all([
         repo.getCommitmentForLocalDay(creatorId, localDay),
         repo.getDayOutcomeForLocalDay(creatorId, localDay),
@@ -843,7 +876,9 @@ export function createSonderService(deps: SonderServiceDeps) {
       if (error instanceof ConflictError) {
         const raced = await repo.getDeckForLocalDay(creatorId, localDay);
         if (raced && isDeckReusable(raced, localDay, now)) {
-          const racedCards = await repo.listIdeaCards(creatorId, raced.id);
+          const racedCards = sortCardsByPosition(
+            await repo.listIdeaCards(creatorId, raced.id),
+          );
           const [commitment, dayOutcome] = await Promise.all([
             repo.getCommitmentForLocalDay(creatorId, localDay),
             repo.getDayOutcomeForLocalDay(creatorId, localDay),
@@ -901,6 +936,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     getTodayState,
     getDeckState: getTodayState,
     startDeck,
+    updateLastViewedIndex,
   };
 }
 

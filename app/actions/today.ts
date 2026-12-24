@@ -6,7 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { SonderError } from "@/lib/sonder/errors";
 import { getSonderService } from "@/lib/sonder/runtime";
 import type { TodayState } from "@/lib/sonder/service";
-import type { ActionResult } from "@/lib/sonder/types";
+import type { ActionResult, Deck } from "@/lib/sonder/types";
 
 function timezoneOption(timezone: unknown): { timezone?: string } | undefined {
   if (timezone === undefined) return undefined;
@@ -69,6 +69,42 @@ export async function reportTimezoneAction(
       ok: false,
       code: "INTERNAL_ERROR",
       error: "We could not update your timezone. Please try again.",
+    };
+  }
+}
+
+export async function updateLastViewedIndexAction(
+  deckId: unknown,
+  index: unknown,
+): Promise<ActionResult<Deck>> {
+  const user = await requireUser();
+
+  try {
+    if (typeof deckId !== "string" || deckId.trim().length === 0) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Deck id is required.",
+      };
+    }
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const deck = await service.updateLastViewedIndex(
+      user.id,
+      deckId,
+      index as number,
+    );
+    revalidatePath("/today");
+    return { ok: true, data: deck };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("updateLastViewedIndexAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not save your place in today's Deck. Please try again.",
     };
   }
 }
