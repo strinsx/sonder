@@ -6,17 +6,22 @@ import {
 import type {
   ContentProvider,
   DirectionProposalInput,
+  GenerateDeckInput,
   WeeklyQuotaSuggestionInput,
 } from "./providers";
 import {
+  FORMATS,
   GOAL_LABELS,
   MAX_CONTENT_DIRECTIONS,
+  MAX_DECK_CARDS,
   MIN_CONTENT_DIRECTIONS,
   ONBOARDING_QUESTIONS,
   Q5_PROMPT,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
+  formatsForPlatform,
   type ContentDirectionDraft,
+  type GeneratedIdeaCard,
   type WeeklyQuotaSuggestion,
 } from "./types";
 
@@ -91,6 +96,113 @@ export function buildWeeklyQuotaPrompt(
     "",
     'Respond with JSON only in the shape {"suggested":3,"reason":"One short sentence explaining the suggestion."}',
     `suggested must be a whole number from ${WEEKLY_QUOTA_MIN} to ${WEEKLY_QUOTA_MAX} and reason must be one short sentence.`,
+  ].join("\n");
+}
+
+function buildDeckResponseSchema() {
+  return {
+    type: "OBJECT",
+    properties: {
+      cards: {
+        type: "ARRAY",
+        minItems: 1,
+        maxItems: MAX_DECK_CARDS,
+        items: {
+          type: "OBJECT",
+          properties: {
+            directionName: { type: "STRING" },
+            hook: { type: "STRING" },
+            angle: { type: "STRING" },
+            format: { type: "STRING", enum: [...FORMATS] },
+            platform: { type: "STRING" },
+          },
+          required: ["directionName", "hook", "angle", "format", "platform"],
+          propertyOrdering: [
+            "directionName",
+            "hook",
+            "angle",
+            "format",
+            "platform",
+          ],
+        },
+      },
+    },
+    required: ["cards"],
+    propertyOrdering: ["cards"],
+  } as const;
+}
+
+export function buildDeckPrompt(input: GenerateDeckInput): string {
+  const questionLines = ONBOARDING_QUESTIONS.map((question, index) => {
+    const answerKey = `q${index + 1}` as "q1" | "q2" | "q3" | "q4";
+    return `${index + 1}. ${question.prompt}\n${input.answers[answerKey] || "(not answered)"}`;
+  }).join("\n\n");
+
+  const directionCount = input.directions.length;
+  const baseCount =
+    directionCount > 0 ? Math.floor(input.targetCount / directionCount) : 0;
+  const remainder =
+    directionCount > 0 ? input.targetCount % directionCount : 0;
+  const distributionLines = input.directions
+    .map((direction, index) => {
+      const count = baseCount + (index < remainder ? 1 : 0);
+      return `- ${direction.name}: ${count} Content Ideas`;
+    })
+    .join("\n");
+  const directionLines = input.directions
+    .map(
+      (direction, index) =>
+        `${index + 1}. ${direction.name} — ${direction.description}`,
+    )
+    .join("\n");
+
+  const platforms = input.platforms.length > 0 ? input.platforms : ["Other"];
+  const platformFormatLines = platforms
+    .map(
+      (platform) =>
+        `- ${platform}: ${formatsForPlatform(platform).join(", ")}`,
+    )
+    .join("\n");
+  const goalLabel = input.goal
+    ? `${GOAL_LABELS[input.goal]} (${input.goal})`
+    : "(not specified)";
+  const recentHistory = input.recentHistory ?? [];
+  const historyLines =
+    recentHistory.length > 0
+      ? recentHistory
+          .slice(-10)
+          .map((item) => `- [${item.directionName}] ${item.hook}`)
+          .join("\n")
+      : "(none yet)";
+
+  return [
+    "You are Sonder's content strategist. Generate one Creator's daily Deck of Content Ideas as structured JSON.",
+    `Write every hook and angle in ${input.language}. Do not use another language.`,
+    `Return exactly ${input.targetCount} Content Ideas (at most ${MAX_DECK_CARDS}).`,
+    "Each Content Idea must belong to one of the Creator's active Content Directions, and must be balanced across them:",
+    distributionLines,
+    "Return the cards interleaved round-robin by Content Direction: one idea from the first direction, one from the second, and so on, repeating until every direction reaches its count.",
+    "Each card names exactly one best-fit platform from the Creator's selected platforms. Spread cards evenly across the selected platforms while honoring the platform that best fits each idea.",
+    "Each card has one suggested format from the fixed vocabulary supported by its platform:",
+    platformFormatLines,
+    "Do not write a full script, outline, caption, or body copy. A hook is one short title-like sentence. An angle is one or two sentences describing the take.",
+    "",
+    "Onboarding Questions:",
+    questionLines,
+    "",
+    `Question 5: ${Q5_PROMPT}`,
+    `Selected platforms: ${input.platforms.length > 0 ? input.platforms.join(", ") : "(not specified)"}`,
+    `Primary goal: ${goalLabel}`,
+    `Additional notes: ${input.answers.notes || "(none)"}`,
+    "",
+    "Active Content Directions:",
+    directionLines || "(none)",
+    "",
+    "Recent Published or Rejected ideas (avoid repeating these; lean toward what the Creator acts on):",
+    historyLines,
+    "",
+    'Respond with JSON only in the shape {"cards":[{"directionName":"...","hook":"...","angle":"...","format":"Short video","platform":"Instagram"}]}.',
+    `cards must contain exactly ${input.targetCount} items. format must be one of: ${FORMATS.join(", ")}.`,
   ].join("\n");
 }
 
@@ -266,6 +378,138 @@ export class GeminiContentProvider implements ContentProvider {
         );
       }
       return { name: draft.name, description: draft.description };
+    });
+  }
+
+  async generateDeck(input: GenerateDeckInput): Promise<GeneratedIdeaCard[]> {
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new GenerationError(
+        "Gemini is not configured. Set GEMINI_API_KEY to generate today's Deck.",
+      );
+    }
+
+    const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`;
+    const body = JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: buildDeckPrompt(input) }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: buildDeckResponseSchema(),
+        temperature: 0.8,
+      },
+    });
+
+    const controller =
+      this.timeoutMs > 0 ? new AbortController() : undefined;
+    const timeout = controller
+      ? setTimeout(() => controller.abort(), this.timeoutMs)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body,
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError")
+      ) {
+        throw new TransientGenerationError(
+          "Gemini timed out while generating today's Deck.",
+        );
+      }
+      throw new TransientGenerationError(
+        "Could not reach Gemini to generate today's Deck.",
+      );
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const rawBody = await response.text().catch(() => "");
+      throw geminiErrorFromHttpResponse(response.status, rawBody);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned an unreadable Deck response.",
+      );
+    }
+
+    const text = extractGeminiText(payload);
+    if (!text.trim()) {
+      throw new TransientGenerationError(
+        "Gemini returned an empty Deck response.",
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripJsonCodeFence(text));
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned Content Ideas that were not valid JSON.",
+      );
+    }
+
+    const cards =
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>).cards
+        : undefined;
+    if (!Array.isArray(cards)) {
+      throw new TransientGenerationError(
+        "Gemini returned an unexpected Deck shape.",
+      );
+    }
+
+    return cards.map((item) => {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw new TransientGenerationError(
+          "Gemini returned an invalid Content Idea.",
+        );
+      }
+      const card = item as Record<string, unknown>;
+      if (
+        typeof card.hook !== "string" ||
+        typeof card.angle !== "string" ||
+        (typeof card.directionName !== "string" &&
+          typeof card.directionId !== "string")
+      ) {
+        throw new TransientGenerationError(
+          "Gemini returned a Content Idea without a hook, angle, or Content Direction.",
+        );
+      }
+      return {
+        ...(typeof card.directionId === "string"
+          ? { directionId: card.directionId }
+          : {}),
+        ...(typeof card.directionName === "string"
+          ? { directionName: card.directionName }
+          : {}),
+        hook: card.hook,
+        angle: card.angle,
+        ...(typeof card.format === "string"
+          ? { format: card.format }
+          : {}),
+        ...(typeof card.platform === "string"
+          ? { platform: card.platform }
+          : {}),
+      };
     });
   }
 

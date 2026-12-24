@@ -1,7 +1,11 @@
 import type {
+  Commitment,
   ContentDirection,
   ContentDirectionStatus,
   CreatorProfile,
+  DayOutcome,
+  Deck,
+  IdeaCard,
 } from "./types";
 
 export type ListContentDirectionsOptions = {
@@ -33,4 +37,33 @@ export interface SonderRepository {
     directionId: string,
     retiredAt: string,
   ): Promise<ContentDirection>;
+
+  getDeckForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Deck | null>;
+  listIdeaCards(creatorId: string, deckId: string): Promise<IdeaCard[]>;
+  /**
+   * Persists a Deck and all of its Content Ideas atomically. If any card
+   * cannot be persisted, no partial Deck is left behind.
+   */
+  insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void>;
+  /**
+   * Replaces an expired Deck for the same Creator and Local Day with a fresh
+   * Deck and cards, leaving no trace of the previous Deck.
+   */
+  replaceDeckWithCards(
+    previousDeckId: string,
+    deck: Deck,
+    cards: IdeaCard[],
+  ): Promise<void>;
+
+  getCommitmentForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Commitment | null>;
+  getDayOutcomeForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<DayOutcome | null>;
 }

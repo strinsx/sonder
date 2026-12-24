@@ -10,20 +10,33 @@ import { effectiveLanguage } from "./language";
 import {
   DeterministicContentProvider,
   suggestDeterministicWeeklyQuota,
+  targetDirectionCounts,
   type ContentProvider,
   type DirectionProposalInput,
+  type GenerateDeckInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type { SonderRepository } from "./repository";
-import { isoWeekRange, localDayString } from "./time";
+import {
+  isoWeekRange,
+  localDayString,
+  nextLocalMidnight,
+} from "./time";
 import {
   MAX_CONTENT_DIRECTIONS,
+  MAX_DECK_CARDS,
   MIN_CONTENT_DIRECTIONS,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
+  formatsForPlatform,
+  type Commitment,
   type ContentDirection,
   type ContentDirectionDraft,
+  type ContentFormat,
   type CreatorProfile,
+  type DayOutcome,
+  type Deck,
+  type IdeaCard,
   type LanguagePreference,
   type OnboardingAnswers,
   type SessionUser,
@@ -66,6 +79,34 @@ export type ProposeDirectionsOverrides = {
   language?: LanguagePreference;
   answers?: Partial<OnboardingAnswers>;
 };
+
+export type TodayTimezoneOptions = {
+  timezone?: string;
+};
+
+export type TodayState = {
+  localDay: string;
+  timezone: string;
+  now: string;
+  deck: Deck | null;
+  cards: IdeaCard[];
+  commitment: Commitment | null;
+  dayOutcome: DayOutcome | null;
+  directions: ContentDirection[];
+  profile: CreatorProfile;
+};
+
+type NormalizedDeckCard = {
+  directionId: string;
+  directionName: string;
+  hook: string;
+  angle: string;
+  format: ContentFormat;
+  platform: string;
+};
+
+const PERSISTENT_DECK_FAILURE_MESSAGE =
+  "Sonder couldn't generate today's Deck right now. Please try again.";
 
 const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
@@ -450,6 +491,396 @@ export function createSonderService(deps: SonderServiceDeps) {
     return active;
   }
 
+  function resolveTimezone(
+    profile: CreatorProfile,
+    options?: TodayTimezoneOptions,
+  ): string {
+    if (options?.timezone !== undefined) {
+      return validateTimezone(options.timezone);
+    }
+    return profile.timezone
+      ? validateTimezone(profile.timezone)
+      : "UTC";
+  }
+
+  function isDeckReusable(deck: Deck, localDay: string, now: Date): boolean {
+    if (deck.localDay !== localDay) return false;
+    const expiresMs = Date.parse(deck.expiresAt);
+    return Number.isFinite(expiresMs) && now.getTime() < expiresMs;
+  }
+
+  function resolveGeneratedDirection(
+    raw: { directionId?: unknown; directionName?: unknown },
+    directions: ContentDirection[],
+  ): ContentDirection {
+    const rawId =
+      typeof raw.directionId === "string" ? raw.directionId.trim() : "";
+    const rawName =
+      typeof raw.directionName === "string" ? raw.directionName.trim() : "";
+    if (!rawId && !rawName) {
+      throw new TransientGenerationError(
+        "The model returned a Content Idea without a Content Direction.",
+      );
+    }
+    const byId = rawId
+      ? directions.find((direction) => direction.id === rawId)
+      : undefined;
+    const byName = rawName
+      ? directions.find(
+          (direction) =>
+            direction.name.trim().toLowerCase() === rawName.toLowerCase(),
+        )
+      : undefined;
+    if (rawId && !byId) {
+      throw new TransientGenerationError(
+        "The model returned a Content Idea for an unknown Content Direction.",
+      );
+    }
+    if (rawName && !byName) {
+      throw new TransientGenerationError(
+        "The model returned a Content Idea for an unknown Content Direction.",
+      );
+    }
+    if (byId && byName && byId.id !== byName.id) {
+      throw new TransientGenerationError(
+        "The model returned a Content Idea with conflicting Content Directions.",
+      );
+    }
+    return (byId ?? byName) as ContentDirection;
+  }
+
+  function normalizeDeckCards(
+    raw: unknown,
+    directions: ContentDirection[],
+    selected: string[],
+    targetCount: number,
+  ): NormalizedDeckCard[] {
+    if (!Array.isArray(raw) || raw.length < targetCount) {
+      throw new TransientGenerationError(
+        "The model returned an incomplete Deck.",
+      );
+    }
+
+    const parsed: Array<{
+      direction: ContentDirection;
+      hook: string;
+      angle: string;
+      providerFormat: string;
+      providerPlatform: string;
+    }> = [];
+
+    for (const item of raw.slice(0, targetCount)) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw new TransientGenerationError(
+          "The model returned a malformed Content Idea.",
+        );
+      }
+      const candidate = item as Record<string, unknown>;
+      const direction = resolveGeneratedDirection(candidate, directions);
+      if (
+        typeof candidate.hook !== "string" ||
+        candidate.hook.trim().length === 0 ||
+        typeof candidate.angle !== "string" ||
+        candidate.angle.trim().length === 0
+      ) {
+        throw new TransientGenerationError(
+          "The model returned a Content Idea without a hook or angle.",
+        );
+      }
+      parsed.push({
+        direction,
+        hook: candidate.hook.trim(),
+        angle: candidate.angle.trim(),
+        providerFormat:
+          typeof candidate.format === "string" ? candidate.format.trim() : "",
+        providerPlatform:
+          typeof candidate.platform === "string"
+            ? candidate.platform.trim()
+            : "",
+      });
+    }
+
+    // Balance across active Content Directions and interleave round-robin.
+    const directionQuotas = targetDirectionCounts(
+      directions.length,
+      targetCount,
+    );
+    const buckets: typeof parsed[] = directions.map(() => []);
+    const overflow: typeof parsed = [];
+    directions.forEach((direction, directionIndex) => {
+      const quota = directionQuotas[directionIndex];
+      const matched = parsed.filter(
+        (card) => card.direction.id === direction.id,
+      );
+      buckets[directionIndex] = matched.slice(0, quota);
+      overflow.push(...matched.slice(quota));
+    });
+    for (let directionIndex = 0; directionIndex < directions.length; directionIndex += 1) {
+      while (buckets[directionIndex].length < directionQuotas[directionIndex]) {
+        const next = overflow.shift();
+        if (!next) {
+          throw new TransientGenerationError(
+            "The model returned an incomplete Deck.",
+          );
+        }
+        buckets[directionIndex].push(next);
+      }
+    }
+
+    const ordered: Array<(typeof parsed)[number] & { direction: ContentDirection }> = [];
+    const maxQuota = Math.max(0, ...directionQuotas);
+    for (let round = 0; round < maxQuota; round += 1) {
+      for (let directionIndex = 0; directionIndex < directions.length; directionIndex += 1) {
+        const card = buckets[directionIndex][round];
+        if (card) {
+          ordered.push({ ...card, direction: directions[directionIndex] });
+        }
+      }
+    }
+
+    // Spread cards across the selected platforms, honoring the model's
+    // best-fit platform when it is selected and still has capacity.
+    const platforms = selected.length > 0 ? selected : ["Other"];
+    const platformQuotas = targetDirectionCounts(platforms.length, targetCount);
+    const remainingPlatformCapacity = [...platformQuotas];
+    const formatUsage = new Map<string, number>();
+
+    return ordered.map((card) => {
+      const desiredIndex = card.providerPlatform
+        ? platforms.findIndex(
+            (platform) =>
+              platform.toLowerCase() === card.providerPlatform.toLowerCase(),
+          )
+        : -1;
+      let platformIndex = desiredIndex;
+      if (
+        platformIndex < 0 ||
+        remainingPlatformCapacity[platformIndex] <= 0
+      ) {
+        let bestIndex = -1;
+        for (let index = 0; index < platforms.length; index += 1) {
+          if (
+            remainingPlatformCapacity[index] > 0 &&
+            (bestIndex === -1 ||
+              remainingPlatformCapacity[index] >
+                remainingPlatformCapacity[bestIndex])
+          ) {
+            bestIndex = index;
+          }
+        }
+        platformIndex = bestIndex;
+      }
+      if (platformIndex < 0) {
+        platformIndex = 0;
+      }
+      remainingPlatformCapacity[platformIndex] -= 1;
+      const platform = platforms[platformIndex];
+      const allowedFormats = formatsForPlatform(platform);
+      const providerFormatAllowed = allowedFormats.includes(
+        card.providerFormat as ContentFormat,
+      );
+      const usage = formatUsage.get(platform) ?? 0;
+      formatUsage.set(platform, usage + 1);
+      const format = providerFormatAllowed
+        ? (card.providerFormat as ContentFormat)
+        : allowedFormats[usage % allowedFormats.length];
+
+      return {
+        directionId: card.direction.id,
+        directionName: card.direction.name,
+        hook: card.hook,
+        angle: card.angle,
+        format,
+        platform,
+      };
+    });
+  }
+
+  async function loadTodayState(
+    profile: CreatorProfile,
+    timezone: string,
+    directions: ContentDirection[],
+    now: Date,
+  ): Promise<TodayState> {
+    const localDay = localDayString(now, timezone);
+    const cached = await repo.getDeckForLocalDay(profile.id, localDay);
+    let deck: Deck | null = null;
+    let cards: IdeaCard[] = [];
+    if (cached && isDeckReusable(cached, localDay, now)) {
+      deck = cached;
+      cards = await repo.listIdeaCards(profile.id, cached.id);
+    }
+    const [commitment, dayOutcome] = await Promise.all([
+      repo.getCommitmentForLocalDay(profile.id, localDay),
+      repo.getDayOutcomeForLocalDay(profile.id, localDay),
+    ]);
+    return {
+      localDay,
+      timezone,
+      now: now.toISOString(),
+      deck,
+      cards,
+      commitment,
+      dayOutcome,
+      directions,
+      profile,
+    };
+  }
+
+  async function getTodayState(
+    creatorId: string,
+    options?: TodayTimezoneOptions,
+  ): Promise<TodayState> {
+    const profile = await requireProfile(creatorId);
+    const timezone = resolveTimezone(profile, options);
+    const directions = await getActiveDirections(creatorId);
+    return loadTodayState(profile, timezone, directions, clock());
+  }
+
+  async function startDeck(
+    creatorId: string,
+    options?: TodayTimezoneOptions,
+  ): Promise<TodayState> {
+    const profile = await requireProfile(creatorId);
+    if (!profile.onboardedAt) {
+      throw new ValidationError(
+        "Complete onboarding before generating a Deck.",
+      );
+    }
+    const directions = await getActiveDirections(creatorId);
+    if (
+      directions.length < MIN_CONTENT_DIRECTIONS ||
+      directions.length > MAX_CONTENT_DIRECTIONS
+    ) {
+      throw new ValidationError(
+        `A Deck needs ${MIN_CONTENT_DIRECTIONS} to ${MAX_CONTENT_DIRECTIONS} active Content Directions; this Creator has ${directions.length}.`,
+      );
+    }
+
+    const timezone = resolveTimezone(profile, options);
+    const now = clock();
+    const localDay = localDayString(now, timezone);
+    const cached = await repo.getDeckForLocalDay(creatorId, localDay);
+    if (cached && isDeckReusable(cached, localDay, now)) {
+      const cards = await repo.listIdeaCards(creatorId, cached.id);
+      const [commitment, dayOutcome] = await Promise.all([
+        repo.getCommitmentForLocalDay(creatorId, localDay),
+        repo.getDayOutcomeForLocalDay(creatorId, localDay),
+      ]);
+      return {
+        localDay,
+        timezone,
+        now: now.toISOString(),
+        deck: cached,
+        cards,
+        commitment,
+        dayOutcome,
+        directions,
+        profile,
+      };
+    }
+
+    const input: GenerateDeckInput = {
+      answers: profile.answers,
+      language: effectiveLanguage(profile.language, profile.answers),
+      directions: directions.map((direction) => ({
+        id: direction.id,
+        name: direction.name,
+        description: direction.description,
+      })),
+      platforms: selectedPlatforms(profile.answers),
+      goal: profile.answers.goal,
+      targetCount: MAX_DECK_CARDS,
+    };
+
+    const normalized = await withGenerationRetry(async () => {
+      const generated = await provider.generateDeck(input);
+      return normalizeDeckCards(
+        generated,
+        directions,
+        input.platforms,
+        MAX_DECK_CARDS,
+      );
+    }, PERSISTENT_DECK_FAILURE_MESSAGE);
+
+    const generatedAt = now.toISOString();
+    const deck: Deck = {
+      id: ids(),
+      creatorId,
+      localDay,
+      timezone,
+      lastViewedIndex: 0,
+      generatedAt,
+      expiresAt: nextLocalMidnight(now, timezone).toISOString(),
+    };
+    const cards: IdeaCard[] = normalized.map((card, position) => ({
+      id: ids(),
+      deckId: deck.id,
+      creatorId,
+      directionId: card.directionId,
+      directionName: card.directionName,
+      hook: card.hook,
+      angle: card.angle,
+      format: card.format,
+      platform: card.platform,
+      position,
+      embedding: null,
+      state: "available",
+      isFresh: false,
+      createdAt: generatedAt,
+      updatedAt: generatedAt,
+    }));
+
+    try {
+      if (cached) {
+        // The cached Deck expired for this same Local Day; replace it with the
+        // freshly generated Deck so the unique Creator + Local Day row holds.
+        await repo.replaceDeckWithCards(cached.id, deck, cards);
+      } else {
+        await repo.insertDeckWithCards(deck, cards);
+      }
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        const raced = await repo.getDeckForLocalDay(creatorId, localDay);
+        if (raced && isDeckReusable(raced, localDay, now)) {
+          const racedCards = await repo.listIdeaCards(creatorId, raced.id);
+          const [commitment, dayOutcome] = await Promise.all([
+            repo.getCommitmentForLocalDay(creatorId, localDay),
+            repo.getDayOutcomeForLocalDay(creatorId, localDay),
+          ]);
+          return {
+            localDay,
+            timezone,
+            now: generatedAt,
+            deck: raced,
+            cards: racedCards,
+            commitment,
+            dayOutcome,
+            directions,
+            profile,
+          };
+        }
+      }
+      throw error;
+    }
+
+    const [commitment, dayOutcome] = await Promise.all([
+      repo.getCommitmentForLocalDay(creatorId, localDay),
+      repo.getDayOutcomeForLocalDay(creatorId, localDay),
+    ]);
+    return {
+      localDay,
+      timezone,
+      now: generatedAt,
+      deck,
+      cards,
+      commitment,
+      dayOutcome,
+      directions,
+      profile,
+    };
+  }
+
   return {
     ensureProfile,
     getProfile,
@@ -467,6 +898,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     approveDirections,
     getActiveDirections,
     assertCanGenerateDeck,
+    getTodayState,
+    getDeckState: getTodayState,
+    startDeck,
   };
 }
 

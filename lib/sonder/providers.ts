@@ -9,9 +9,13 @@ import {
 } from "./gemini";
 import {
   GOAL_LABELS,
+  MAX_DECK_CARDS,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
+  formatsForPlatform,
   type ContentDirectionDraft,
+  type ContentFormat,
+  type GeneratedIdeaCard,
   type GoalId,
   type OnboardingAnswers,
   type SupportedLanguage,
@@ -38,10 +42,30 @@ export type WeeklyQuotaSuggestionInput = {
   goal: GoalId | "";
 };
 
+export type DeckDirectionInput = {
+  id: string;
+  name: string;
+  description: string;
+};
+
+export type RecentIdeaHistoryInput = {
+  hook: string;
+  directionName: string;
+};
+
+export type GenerateDeckInput = {
+  answers: OnboardingAnswers;
+  language: SupportedLanguage;
+  directions: DeckDirectionInput[];
+  platforms: string[];
+  goal: GoalId | "";
+  targetCount: number;
+  recentHistory?: RecentIdeaHistoryInput[];
+};
+
 /**
- * Provider-agnostic content generation boundary. Direction proposals and
- * Weekly Quota suggestions share the same seam; deck cards and embeddings
- * join it in later tickets.
+ * Provider-agnostic content generation boundary. Direction proposals, Weekly
+ * Quota suggestions, and Deck generation share the same seam.
  */
 export interface ContentProvider {
   proposeDirections(
@@ -50,6 +74,7 @@ export interface ContentProvider {
   suggestWeeklyQuota(
     input: WeeklyQuotaSuggestionInput,
   ): Promise<WeeklyQuotaSuggestion>;
+  generateDeck(input: GenerateDeckInput): Promise<GeneratedIdeaCard[]>;
 }
 
 const QUOTA_BY_GOAL: Record<GoalId, number> = {
@@ -304,9 +329,264 @@ const DETERMINISTIC_DIRECTIONS: Record<
   ],
 };
 
+type DeckTemplates = {
+  hooks: readonly string[];
+  angles: readonly string[];
+};
+
+const DETERMINISTIC_DECK_TEMPLATES: Record<SupportedLanguage, DeckTemplates> = {
+  English: {
+    hooks: [
+      "The {direction} habit I wish I had started sooner",
+      "What nobody tells you about {direction}",
+      "A five-minute {direction} routine that actually sticks",
+      "Three mistakes I made with {direction} — and how I fixed them",
+      "Behind the scenes of my {direction} process",
+      "The one question to ask before your next {direction} experiment",
+      "How I turned a small {direction} win into a repeatable system",
+    ],
+    angles: [
+      "A short, concrete walkthrough of the steps, tools, and decision points behind this idea.",
+      "Share one specific lesson from your own work, then show the audience how to apply it today.",
+      "Contrast the common approach with a simpler alternative, using a real example to make the difference clear.",
+      "Tell the story of a small experiment: what you tried, what changed, and what you would do next.",
+    ],
+  },
+  Spanish: {
+    hooks: [
+      "El hábito de {direction} que ojalá hubiera empezado antes",
+      "Lo que nadie te cuenta sobre {direction}",
+      "Una rutina de cinco minutos para {direction} que sí funciona",
+      "Tres errores que cometí con {direction} y cómo los corregí",
+      "Así es mi proceso de {direction} por dentro",
+      "La pregunta clave antes de tu próximo experimento de {direction}",
+      "Cómo convertí un pequeño logro de {direction} en un sistema repetible",
+    ],
+    angles: [
+      "Un recorrido breve y concreto por los pasos, herramientas y decisiones detrás de esta idea.",
+      "Comparte una lección concreta de tu propio trabajo y muestra cómo aplicarla hoy.",
+      "Contrasta el enfoque habitual con una alternativa más simple usando un ejemplo real.",
+      "Cuenta la historia de un pequeño experimento: qué probaste, qué cambió y qué harías después.",
+    ],
+  },
+  French: {
+    hooks: [
+      "L'habitude {direction} que j'aurais aimé commencer plus tôt",
+      "Ce que personne ne vous dit sur {direction}",
+      "Une routine de cinq minutes pour {direction} qui tient vraiment",
+      "Trois erreurs que j'ai faites avec {direction} — et comment je les ai corrigées",
+      "Dans les coulisses de mon processus de {direction}",
+      "La question à se poser avant votre prochaine expérience de {direction}",
+      "Comment j'ai transformé une petite victoire de {direction} en système reproductible",
+    ],
+    angles: [
+      "Un aperçu court et concret des étapes, outils et décisions derrière cette idée.",
+      "Partagez une leçon précise de votre travail, puis montrez comment l'appliquer dès aujourd'hui.",
+      "Comparez l'approche habituelle à une alternative plus simple avec un exemple réel.",
+      "Racontez une petite expérience : ce que vous avez essayé, ce qui a changé et la suite.",
+    ],
+  },
+  German: {
+    hooks: [
+      "Die Gewohnheit rund um {direction}, die ich früher hätte beginnen sollen",
+      "Was Ihnen niemand über {direction} erzählt",
+      "Eine Fünf-Minuten-Routine für {direction}, die wirklich hält",
+      "Drei Fehler bei {direction} — und wie ich sie behoben habe",
+      "Ein Blick hinter die Kulissen meines {direction}-Prozesses",
+      "Die eine Frage vor Ihrem nächsten {direction}-Experiment",
+      "Wie aus einem kleinen Erfolg bei {direction} ein wiederholbares System wurde",
+    ],
+    angles: [
+      "Ein kurzer, konkreter Einblick in Schritte, Werkzeuge und Entscheidungen hinter dieser Idee.",
+      "Teilen Sie eine konkrete Lektion aus Ihrer Arbeit und zeigen Sie, wie man sie heute anwendet.",
+      "Stellen Sie den üblichen Ansatz einer einfacheren Alternative mit einem echten Beispiel gegenüber.",
+      "Erzählen Sie von einem kleinen Experiment: was Sie versucht haben, was sich geändert hat und wie es weitergeht.",
+    ],
+  },
+  Portuguese: {
+    hooks: [
+      "O hábito de {direction} que eu gostaria de ter começado antes",
+      "O que ninguém conta sobre {direction}",
+      "Uma rotina de cinco minutos para {direction} que realmente funciona",
+      "Três erros que cometi com {direction} — e como corrigi",
+      "Nos bastidores do meu processo de {direction}",
+      "A pergunta certa antes do seu próximo experimento de {direction}",
+      "Como transformei uma pequena vitória de {direction} em um sistema repetível",
+    ],
+    angles: [
+      "Um panorama curto e concreto das etapas, ferramentas e decisões por trás desta ideia.",
+      "Compartilhe uma lição específica do seu trabalho e mostre como aplicá-la hoje.",
+      "Compare a abordagem comum com uma alternativa mais simples usando um exemplo real.",
+      "Conte a história de um pequeno experimento: o que você testou, o que mudou e o próximo passo.",
+    ],
+  },
+  Italian: {
+    hooks: [
+      "L'abitudine di {direction} che avrei voluto iniziare prima",
+      "Quello che nessuno ti dice su {direction}",
+      "Una routine di cinque minuti per {direction} che funziona davvero",
+      "Tre errori che ho fatto con {direction} — e come li ho risolti",
+      "Dietro le quinte del mio processo di {direction}",
+      "La domanda giusta prima del tuo prossimo esperimento di {direction}",
+      "Come ho trasformato una piccola vittoria di {direction} in un sistema ripetibile",
+    ],
+    angles: [
+      "Una panoramica breve e concreta di passaggi, strumenti e decisioni dietro questa idea.",
+      "Condividi una lezione specifica del tuo lavoro e mostra come applicarla oggi.",
+      "Confronta l'approccio comune con un'alternativa più semplice usando un esempio reale.",
+      "Racconta un piccolo esperimento: cosa hai provato, cosa è cambiato e il passo successivo.",
+    ],
+  },
+  Japanese: {
+    hooks: [
+      "もっと早く始めればよかった{direction}の習慣",
+      "{direction}について誰も教えてくれないこと",
+      "本当に続く{direction}の5分ルーティン",
+      "{direction}でやった3つの失敗と直し方",
+      "私の{direction}プロセスの舞台裏",
+      "次の{direction}実験の前に問いかけたいこと",
+      "小さな{direction}の成功を再現できる仕組みに変えた方法",
+    ],
+    angles: [
+      "このアイデアの手順、道具、判断を短く具体的に紹介します。",
+      "自分の仕事から得た具体的な学びを共有し、今日からどう使えるかを示します。",
+      "よくある方法と、よりシンプルな代替案を実例で比べます。",
+      "小さな実験の話をします。試したこと、変わったこと、次の一歩を伝えます。",
+    ],
+  },
+  Hindi: {
+    hooks: [
+      "{direction} की वह आदत जो मैंने पहले शुरू कर ली होती",
+      "{direction} के बारे में वह बात जो कोई नहीं बताता",
+      "{direction} के लिए पाँच मिनट की ऐसी दिनचर्या जो वाकई टिकती है",
+      "{direction} में मेरी तीन गलतियाँ — और उन्हें सुधारने का तरीका",
+      "मेरी {direction} प्रक्रिया के पीछे की कहानी",
+      "अगले {direction} प्रयोग से पहले पूछा जाने वाला सवाल",
+      "{direction} की एक छोटी जीत को दोहराने लायक तरीके में कैसे बदला",
+    ],
+    angles: [
+      "इस आइडिया के पीछे के चरणों, औज़ारों और फ़ैसलों का छोटा और ठोस जायज़ा।",
+      "अपने काम से एक ख़ास सीख साझा करें और दिखाएँ कि उसे आज कैसे लागू किया जाए।",
+      "आम तरीके की तुलना एक सरल विकल्प से करें और असली उदाहरण से फ़र्क़ साफ़ करें।",
+      "एक छोटे प्रयोग की कहानी बताएँ: क्या आज़माया, क्या बदला और अगला क़दम क्या है।",
+    ],
+  },
+  Arabic: {
+    hooks: [
+      "عادة {direction} التي تمنيت لو بدأتها أبكر",
+      "ما لا يخبرك به أحد عن {direction}",
+      "روتين من خمس دقائق لـ{direction} يستمر فعلًا",
+      "ثلاثة أخطاء وقعت فيها مع {direction} وكيف أصلحتها",
+      "من وراء الكواليس في عملية {direction}",
+      "السؤال الذي يستحق أن تطرحه قبل تجربتك القادمة في {direction}",
+      "كيف حوّلت نجاحًا صغيرًا في {direction} إلى نظام قابل للتكرار",
+    ],
+    angles: [
+      "نظرة سريعة وملموسة على الخطوات والأدوات والقرارات وراء هذه الفكرة.",
+      "شارك درسًا محددًا من عملك ثم بيّن كيف يمكن تطبيقه اليوم.",
+      "قارن بين الطريقة الشائعة وبديل أبسط باستخدام مثال واقعي.",
+      "احكِ قصة تجربة صغيرة: ماذا جرّبت، وما الذي تغيّر، وما الخطوة التالية.",
+    ],
+  },
+  "Chinese (Simplified)": {
+    hooks: [
+      "我希望早点开始的{direction}习惯",
+      "关于{direction}没人会告诉你的事",
+      "真正能坚持的{direction}五分钟日常",
+      "我在{direction}上犯过的三个错误，以及怎么改的",
+      "我的{direction}流程幕后",
+      "下一次{direction}尝试前值得先问自己的问题",
+      "我如何把{direction}的一次小成果变成可重复的方法",
+    ],
+    angles: [
+      "简短具体地拆解这个想法背后的步骤、工具和判断。",
+      "分享你工作中的一条具体经验，并说明受众今天怎样用起来。",
+      "把常见做法和一个更简单的替代方案对比，用真实例子讲清差别。",
+      "讲一个小尝试的故事：试了什么、有什么变化、下一步怎么做。",
+    ],
+  },
+};
+
+export function targetDirectionCounts(
+  directionCount: number,
+  targetCount: number,
+): number[] {
+  if (directionCount <= 0) return [];
+  const base = Math.floor(targetCount / directionCount);
+  const remainder = targetCount % directionCount;
+  return Array.from(
+    { length: directionCount },
+    (_, index) => base + (index < remainder ? 1 : 0),
+  );
+}
+
 /**
- * Local/e2e provider with deterministic, plausible Content Directions. It uses
- * the same interface as Gemini and never touches the network.
+ * Deterministic, localized Content Idea output used by the local/e2e provider.
+ * Cards are balanced across Content Directions, interleaved round-robin, and
+ * spread across the selected platforms with platform-supported formats.
+ */
+export function buildDeterministicDeckCards(
+  input: GenerateDeckInput,
+): GeneratedIdeaCard[] {
+  const templates =
+    DETERMINISTIC_DECK_TEMPLATES[input.language] ??
+    DETERMINISTIC_DECK_TEMPLATES.English;
+  const directions = input.directions;
+  if (directions.length === 0) return [];
+  const total = Math.max(
+    1,
+    Math.min(MAX_DECK_CARDS, Math.floor(input.targetCount || MAX_DECK_CARDS)),
+  );
+  const counts = targetDirectionCounts(directions.length, total);
+  const platforms =
+    input.platforms.length > 0 ? input.platforms : ["Other"];
+
+  const buckets = directions.map((direction, directionIndex) =>
+    Array.from({ length: counts[directionIndex] }, (_, cardIndex) => {
+      const hookTemplate =
+        templates.hooks[(cardIndex + directionIndex) % templates.hooks.length];
+      const angleTemplate =
+        templates.angles[
+          (cardIndex + directionIndex) % templates.angles.length
+        ];
+      return {
+        directionId: direction.id,
+        directionName: direction.name,
+        hook: hookTemplate.replaceAll("{direction}", direction.name),
+        angle: angleTemplate,
+      };
+    }),
+  );
+
+  const interleaved: Array<{
+    directionId: string;
+    directionName: string;
+    hook: string;
+    angle: string;
+  }> = [];
+  const maxCount = Math.max(0, ...counts);
+  for (let round = 0; round < maxCount; round += 1) {
+    for (let directionIndex = 0; directionIndex < directions.length; directionIndex += 1) {
+      const card = buckets[directionIndex][round];
+      if (card) interleaved.push(card);
+    }
+  }
+
+  const platformUsage = new Map<string, number>();
+  return interleaved.map((card, index) => {
+    const platform = platforms[index % platforms.length];
+    const usage = platformUsage.get(platform) ?? 0;
+    platformUsage.set(platform, usage + 1);
+    const allowed = formatsForPlatform(platform);
+    const format: ContentFormat = allowed[usage % allowed.length];
+    return { ...card, format, platform };
+  });
+}
+
+/**
+ * Local/e2e provider with deterministic, plausible Content Directions and
+ * Deck ideas. It uses the same interface as Gemini and never touches the
+ * network.
  */
 export class DeterministicContentProvider implements ContentProvider {
   private readonly delayMs: number;
@@ -340,6 +620,13 @@ export class DeterministicContentProvider implements ContentProvider {
       await this.sleep(this.delayMs);
     }
     return suggestDeterministicWeeklyQuota(input);
+  }
+
+  async generateDeck(input: GenerateDeckInput): Promise<GeneratedIdeaCard[]> {
+    if (this.delayMs > 0) {
+      await this.sleep(this.delayMs);
+    }
+    return buildDeterministicDeckCards(input);
   }
 }
 

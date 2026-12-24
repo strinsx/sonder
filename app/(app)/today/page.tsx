@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
-import { Sun } from "lucide-react";
 
-import { PageIntro } from "@/components/sonder/page-intro";
-import { PlaceholderPanel } from "@/components/sonder/placeholder-panel";
+import { TodayWorkspace } from "@/components/sonder/today-workspace";
 import { requireOnboardedProfile } from "@/lib/auth";
+import { getSonderService } from "@/lib/sonder/runtime";
 
 export const metadata: Metadata = {
   title: "Today",
@@ -12,19 +11,11 @@ export const metadata: Metadata = {
 export const instant = false;
 
 export default async function TodayPage() {
-  await requireOnboardedProfile();
-  return (
-    <>
-      <PageIntro
-        kicker="Today"
-        title="One idea, ready for today."
-        description="Browse today's Deck of Content Ideas, lock a Commitment, and publish before your Deadline at local midnight."
-      />
-      <PlaceholderPanel
-        icon={Sun}
-        title="Today's Deck"
-        description="Start generation, Swipe Navigation, and the Commitment timer will land here. Your Content Ideas will be shaped by the Content Directions you approve during onboarding."
-      />
-    </>
-  );
+  const { user, profile } = await requireOnboardedProfile();
+  const service = await getSonderService();
+  const initialState = await service.getTodayState(user.id, {
+    timezone: profile.timezone ?? "UTC",
+  });
+
+  return <TodayWorkspace initialState={initialState} />;
 }

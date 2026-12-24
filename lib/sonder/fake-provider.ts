@@ -1,11 +1,14 @@
 import {
+  buildDeterministicDeckCards,
   suggestDeterministicWeeklyQuota,
   type ContentProvider,
   type DirectionProposalInput,
+  type GenerateDeckInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type {
   ContentDirectionDraft,
+  GeneratedIdeaCard,
   WeeklyQuotaSuggestion,
 } from "./types";
 
@@ -22,6 +25,13 @@ export type FakeQuotaProviderResponse =
   | ((
       input: WeeklyQuotaSuggestionInput,
     ) => WeeklyQuotaSuggestion | Promise<WeeklyQuotaSuggestion>);
+
+export type FakeDeckProviderResponse =
+  | GeneratedIdeaCard[]
+  | Error
+  | ((
+      input: GenerateDeckInput,
+    ) => GeneratedIdeaCard[] | Promise<GeneratedIdeaCard[]>);
 
 const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
   {
@@ -43,24 +53,28 @@ const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
 ];
 
 /**
- * Test seam for ContentProvider. Script one response per call (drafts, an
- * error to throw, or a function); once the script is exhausted it returns a
- * valid default set of four Content Directions.
+ * Test seam for ContentProvider. Script one response per call (drafts/deck
+ * cards, an error to throw, or a function); once the script is exhausted it
+ * returns deterministic default output.
  */
 export class FakeContentProvider implements ContentProvider {
   readonly calls: DirectionProposalInput[] = [];
   readonly quotaCalls: WeeklyQuotaSuggestionInput[] = [];
+  readonly deckCalls: GenerateDeckInput[] = [];
   private readonly responses: FakeProviderResponse[];
   private readonly quotaResponses: FakeQuotaProviderResponse[];
+  private readonly deckResponses: FakeDeckProviderResponse[];
 
   constructor(
     options: {
       responses?: FakeProviderResponse[];
       quotaResponses?: FakeQuotaProviderResponse[];
+      deckResponses?: FakeDeckProviderResponse[];
     } = {},
   ) {
     this.responses = [...(options.responses ?? [])];
     this.quotaResponses = [...(options.quotaResponses ?? [])];
+    this.deckResponses = [...(options.deckResponses ?? [])];
   }
 
   async proposeDirections(
@@ -88,5 +102,18 @@ export class FakeContentProvider implements ContentProvider {
     return next
       ? { suggested: next.suggested, reason: next.reason }
       : suggestDeterministicWeeklyQuota(input);
+  }
+
+  async generateDeck(input: GenerateDeckInput): Promise<GeneratedIdeaCard[]> {
+    this.deckCalls.push(structuredClone(input));
+    const next = this.deckResponses.shift();
+    if (next instanceof Error) throw next;
+    if (typeof next === "function") {
+      return structuredClone(await next(input));
+    }
+    if (next) {
+      return structuredClone(next);
+    }
+    return structuredClone(buildDeterministicDeckCards(input));
   }
 }

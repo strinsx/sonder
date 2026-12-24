@@ -10,9 +10,19 @@ import {
   normalizeAnswers,
 } from "./validation";
 import type {
+  Commitment,
+  CommitmentStatus,
   ContentDirection,
   ContentDirectionStatus,
+  ContentFormat,
   CreatorProfile,
+  DayOutcome,
+  DayOutcomeValue,
+  Deck,
+  DirectionSnapshot,
+  IdeaCard,
+  IdeaCardState,
+  IdeaSnapshot,
   LanguagePreference,
   OnboardingAnswers,
 } from "./types";
@@ -41,6 +51,63 @@ export type ContentDirectionRow = {
   created_at: string;
   updated_at: string;
   retired_at: string | null;
+};
+
+export type DeckRow = {
+  id: string;
+  creator_id: string;
+  local_day: string;
+  timezone: string;
+  last_viewed_index: number;
+  generated_at: string;
+  expires_at: string;
+};
+
+export type IdeaCardRow = {
+  id: string;
+  deck_id: string;
+  creator_id: string;
+  direction_id: string;
+  direction_name: string;
+  hook: string;
+  angle: string;
+  format: string;
+  platform: string;
+  position: number;
+  embedding: number[] | string | null;
+  state: string;
+  is_fresh: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CommitmentRow = {
+  id: string;
+  creator_id: string;
+  deck_id: string;
+  local_day: string;
+  idea_card_id: string;
+  direction_id: string;
+  idea_snapshot: unknown;
+  direction_snapshot: unknown;
+  locked_at: string;
+  deadline_at: string;
+  status: string;
+  resolved_at: string | null;
+  publish_note_or_link: string | null;
+  three_hour_reminder_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DayOutcomeRow = {
+  id: string;
+  creator_id: string;
+  local_day: string;
+  outcome: string;
+  outcome_at: string;
+  commitment_id: string | null;
+  created_at: string;
 };
 
 export class SupabaseRepository implements SonderRepository {
@@ -183,6 +250,265 @@ export class SupabaseRepository implements SonderRepository {
     if (!data) throw new NotFoundError("Content Direction not found.");
     return contentDirectionFromRow(data);
   }
+
+  async getDeckForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Deck | null> {
+    const { data, error } = await this.client
+      .from("decks")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("local_day", localDay)
+      .maybeSingle<DeckRow>();
+    if (error) throw error;
+    return data ? deckFromRow(data) : null;
+  }
+
+  async listIdeaCards(
+    creatorId: string,
+    deckId: string,
+  ): Promise<IdeaCard[]> {
+    const { data, error } = await this.client
+      .from("idea_cards")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("deck_id", deckId)
+      .order("position", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as IdeaCardRow[]).map(ideaCardFromRow);
+  }
+
+  async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
+    const { data, error } = await this.client
+      .from("decks")
+      .insert(deckToRow(deck))
+      .select("*")
+      .single<DeckRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Deck already exists for this Creator and Local Day.",
+        );
+      }
+      throw error;
+    }
+
+    if (cards.length === 0) return;
+
+    const { error: cardsError } = await this.client
+      .from("idea_cards")
+      .insert(cards.map(ideaCardToRow));
+    if (cardsError) {
+      // Roll back the parent Deck; idea_cards cascades on deck deletion.
+      const { error: cleanupError } = await this.client
+        .from("decks")
+        .delete()
+        .eq("id", data?.id ?? deck.id)
+        .eq("creator_id", deck.creatorId);
+      if (cleanupError) {
+        console.error("Failed to roll back Deck after card insert error", {
+          deckId: deck.id,
+          cleanupError,
+        });
+      }
+      if (cardsError.code === "23505") {
+        throw new ConflictError(
+          "Content Ideas must have unique ids and positions within a Deck.",
+        );
+      }
+      throw cardsError;
+    }
+  }
+
+  async replaceDeckWithCards(
+    previousDeckId: string,
+    deck: Deck,
+    cards: IdeaCard[],
+  ): Promise<void> {
+    const { data: previous, error: previousError } = await this.client
+      .from("decks")
+      .select("*")
+      .eq("id", previousDeckId)
+      .eq("creator_id", deck.creatorId)
+      .maybeSingle<DeckRow>();
+    if (previousError) throw previousError;
+    if (!previous) throw new NotFoundError("Deck not found.");
+
+    const { error: deleteError } = await this.client
+      .from("decks")
+      .delete()
+      .eq("id", previousDeckId)
+      .eq("creator_id", deck.creatorId);
+    if (deleteError) throw deleteError;
+
+    await this.insertDeckWithCards(deck, cards);
+  }
+
+  async getCommitmentForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<Commitment | null> {
+    const { data, error } = await this.client
+      .from("commitments")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("local_day", localDay)
+      .maybeSingle<CommitmentRow>();
+    if (error) throw error;
+    return data ? commitmentFromRow(data) : null;
+  }
+
+  async getDayOutcomeForLocalDay(
+    creatorId: string,
+    localDay: string,
+  ): Promise<DayOutcome | null> {
+    const { data, error } = await this.client
+      .from("day_outcomes")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .eq("local_day", localDay)
+      .maybeSingle<DayOutcomeRow>();
+    if (error) throw error;
+    return data ? dayOutcomeFromRow(data) : null;
+  }
+}
+
+function deckToRow(deck: Deck): DeckRow {
+  return {
+    id: deck.id,
+    creator_id: deck.creatorId,
+    local_day: deck.localDay,
+    timezone: deck.timezone,
+    last_viewed_index: deck.lastViewedIndex,
+    generated_at: deck.generatedAt,
+    expires_at: deck.expiresAt,
+  };
+}
+
+function deckFromRow(row: DeckRow): Deck {
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    localDay: row.local_day,
+    timezone: row.timezone,
+    lastViewedIndex: row.last_viewed_index,
+    generatedAt: row.generated_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+function ideaCardToRow(card: IdeaCard): IdeaCardRow {
+  return {
+    id: card.id,
+    deck_id: card.deckId,
+    creator_id: card.creatorId,
+    direction_id: card.directionId,
+    direction_name: card.directionName,
+    hook: card.hook,
+    angle: card.angle,
+    format: card.format,
+    platform: card.platform,
+    position: card.position,
+    embedding: card.embedding,
+    state: card.state,
+    is_fresh: card.isFresh,
+    created_at: card.createdAt,
+    updated_at: card.updatedAt,
+  };
+}
+
+function embeddingFromRow(value: IdeaCardRow["embedding"]): number[] | null {
+  if (Array.isArray(value)) {
+    return value.every((item) => typeof item === "number") ? value : null;
+  }
+  if (typeof value === "string" && value.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return Array.isArray(parsed) &&
+        parsed.every((item) => typeof item === "number")
+        ? parsed
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function ideaCardFromRow(row: IdeaCardRow): IdeaCard {
+  return {
+    id: row.id,
+    deckId: row.deck_id,
+    creatorId: row.creator_id,
+    directionId: row.direction_id,
+    directionName: row.direction_name,
+    hook: row.hook,
+    angle: row.angle,
+    format: row.format as ContentFormat,
+    platform: row.platform,
+    position: row.position,
+    embedding: embeddingFromRow(row.embedding),
+    state: row.state as IdeaCardState,
+    isFresh: row.is_fresh,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function snapshotObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function commitmentFromRow(row: CommitmentRow): Commitment {
+  const idea = snapshotObject(row.idea_snapshot);
+  const direction = snapshotObject(row.direction_snapshot);
+  const ideaSnapshot: IdeaSnapshot = {
+    directionName:
+      typeof idea.directionName === "string" ? idea.directionName : "",
+    hook: typeof idea.hook === "string" ? idea.hook : "",
+    angle: typeof idea.angle === "string" ? idea.angle : "",
+    format: (typeof idea.format === "string"
+      ? idea.format
+      : "Short video") as ContentFormat,
+    platform: typeof idea.platform === "string" ? idea.platform : "",
+  };
+  const directionSnapshot: DirectionSnapshot = {
+    id: typeof direction.id === "string" ? direction.id : row.direction_id,
+    name: typeof direction.name === "string" ? direction.name : "",
+  };
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    deckId: row.deck_id,
+    localDay: row.local_day,
+    ideaCardId: row.idea_card_id,
+    directionId: row.direction_id,
+    ideaSnapshot,
+    directionSnapshot,
+    lockedAt: row.locked_at,
+    deadlineAt: row.deadline_at,
+    status: row.status as CommitmentStatus,
+    resolvedAt: row.resolved_at,
+    publishNoteOrLink: row.publish_note_or_link,
+    threeHourReminderSentAt: row.three_hour_reminder_sent_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function dayOutcomeFromRow(row: DayOutcomeRow): DayOutcome {
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    localDay: row.local_day,
+    outcome: row.outcome as DayOutcomeValue,
+    outcomeAt: row.outcome_at,
+    commitmentId: row.commitment_id,
+    createdAt: row.created_at,
+  };
 }
 
 function contentDirectionToRow(
