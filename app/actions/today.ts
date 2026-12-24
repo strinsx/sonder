@@ -135,3 +135,58 @@ export async function startDeckAction(
     };
   }
 }
+
+export async function lockIdeaAction(
+  deckId: unknown,
+  cardId: unknown,
+  timezone?: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    if (typeof deckId !== "string" || deckId.trim().length === 0) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Deck id is required to Lock a Content Idea.",
+      };
+    }
+    if (typeof cardId !== "string" || cardId.trim().length === 0) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Content Idea id is required to Lock a Content Idea.",
+      };
+    }
+    if (timezone !== undefined && typeof timezone !== "string") {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Timezone must be an IANA timezone identifier.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.lockIdea(user.id, {
+      deckId,
+      cardId,
+      timezone: timezone === undefined ? undefined : timezone.trim(),
+    });
+    revalidatePath("/today");
+    revalidatePath("/journal");
+    revalidatePath("/analytics");
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("lockIdeaAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not Lock this Content Idea right now. Nothing was changed — please try again.",
+    };
+  }
+}
