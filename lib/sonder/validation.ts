@@ -3,10 +3,13 @@ import { isValidTimeZone } from "./time";
 import {
   GOALS,
   MATCH_ANSWERS_LANGUAGE,
+  MAX_CONTENT_DIRECTIONS,
+  MIN_CONTENT_DIRECTIONS,
   PLATFORMS,
   SUPPORTED_LANGUAGES,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
+  type ContentDirectionDraft,
   type CreatorProfile,
   type GoalId,
   type LanguagePreference,
@@ -168,4 +171,66 @@ export function isOnboardedProfile(
   profile: Pick<CreatorProfile, "onboardedAt"> | null | undefined,
 ): boolean {
   return Boolean(profile?.onboardedAt);
+}
+
+/**
+ * Platforms selected for generation: the structured multi-select plus the
+ * trimmed Other platform, deduplicated while preserving selection order.
+ */
+export function selectedPlatforms(
+  answers: Pick<OnboardingAnswers, "platforms" | "otherPlatform">,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [...answers.platforms, answers.otherPlatform]) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    const key = trimmed.toLowerCase();
+    if (!trimmed || seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function validateContentDirectionDrafts(
+  input: unknown,
+): ContentDirectionDraft[] {
+  if (!Array.isArray(input)) {
+    throw new ValidationError("Content Directions must be submitted as a list.");
+  }
+  if (
+    input.length < MIN_CONTENT_DIRECTIONS ||
+    input.length > MAX_CONTENT_DIRECTIONS
+  ) {
+    throw new ValidationError(
+      `Approve between ${MIN_CONTENT_DIRECTIONS} and ${MAX_CONTENT_DIRECTIONS} Content Directions.`,
+    );
+  }
+
+  return input.map((item, index) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw new ValidationError(
+        `Content Direction ${index + 1} must include a name and description.`,
+      );
+    }
+    const draft = item as Record<string, unknown>;
+    if (typeof draft.name !== "string" || draft.name.trim().length === 0) {
+      throw new ValidationError(
+        `Content Direction ${index + 1} needs a name.`,
+      );
+    }
+    if (
+      typeof draft.description !== "string" ||
+      draft.description.trim().length === 0
+    ) {
+      throw new ValidationError(
+        `Content Direction ${index + 1} needs a description.`,
+      );
+    }
+    return {
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+    };
+  });
 }

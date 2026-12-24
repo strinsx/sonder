@@ -9,6 +9,7 @@ import { SettingsSection } from "@/components/sonder/settings-section";
 import { Button } from "@/components/ui/button";
 import { requireOnboardedProfile } from "@/lib/auth";
 import { detectDominantLanguage } from "@/lib/sonder/language";
+import { getSonderService } from "@/lib/sonder/runtime";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -21,6 +22,8 @@ export default async function SettingsPage() {
   const displayName = profile.name ?? user.name ?? profile.email;
   const initial = displayName.charAt(0).toUpperCase();
   const matchedLanguage = detectDominantLanguage(profile.answers);
+  const service = await getSonderService();
+  const activeDirections = await service.getActiveDirections(profile.id);
 
   return (
     <>
@@ -29,6 +32,41 @@ export default async function SettingsPage() {
         title="Your Sonder setup."
         description="Control the Content Directions, writing language, Weekly Quota, reminders, and account that sit behind every Deck. Each change asks for confirmation, then applies immediately."
       />
+
+      <SettingsSection
+        number="01"
+        kicker="Content Directions"
+        title="The lanes every Deck is built from."
+        description="Keep three to five active Content Directions. They stay stable and shape every future Deck."
+        value={`${activeDirections.length} active`}
+      >
+        {activeDirections.length > 0 ? (
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <ol className="divide-y divide-border">
+              {activeDirections.map((direction, index) => (
+                <li key={direction.id} className="flex gap-3 px-4 py-3.5">
+                  <span className="pt-0.5 font-mono text-[10px] text-primary">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold tracking-tight text-foreground">
+                      {direction.name}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      {direction.description}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-border bg-background/60 px-4 py-3.5 text-sm leading-relaxed text-muted-foreground">
+            No active Content Directions yet. Approve three to five during
+            onboarding to shape your Deck.
+          </div>
+        )}
+      </SettingsSection>
 
       <SettingsSection
         number="02"
@@ -85,8 +123,8 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <p className="mt-8 border-t border-border pt-5 text-xs leading-relaxed text-muted-foreground">
-        Content Directions, Weekly Quota, and Reminders &amp; app controls will
-        join this Settings ledger in upcoming updates.
+        Weekly Quota and Reminders &amp; app controls will join this Settings
+        ledger in upcoming updates.
       </p>
     </>
   );

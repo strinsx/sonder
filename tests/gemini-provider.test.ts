@@ -1,0 +1,281 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  GenerationError,
+  QuotaExhaustedError,
+  TransientGenerationError,
+} from "@/lib/sonder/errors";
+import {
+  DEFAULT_GEMINI_MODEL,
+  GeminiContentProvider,
+  buildDirectionPrompt,
+  geminiErrorFromHttpResponse,
+} from "@/lib/sonder/gemini";
+import {
+  DeterministicContentProvider,
+  createContentProvider,
+  type DirectionProposalInput,
+} from "@/lib/sonder/providers";
+import type { ContentDirectionDraft } from "@/lib/sonder/types";
+
+const INPUT: DirectionProposalInput = {
+  answers: {
+    q1: "I teach ceramicists how to price their work.",
+    q2: "Independent studio potters.",
+    q3: "Pricing scripts they can reuse.",
+    q4: "Ten years running a profitable studio.",
+    platforms: ["Instagram", "YouTube"],
+    otherPlatform: "Substack",
+    goal: "customers",
+    notes: "Focus on seasonal drops.",
+  },
+  language: "Spanish",
+  platforms: ["Instagram", "YouTube", "Substack"],
+  goal: "customers",
+};
+
+const DIRECTIONS: ContentDirectionDraft[] = [
+  { name: "Precios con confianza", description: "Guías para cobrar mejor." },
+  { name: "Detrás del taller", description: "Procesos y decisiones del estudio." },
+  { name: "Temporadas rentables", description: "Ideas para lanzamientos estacionales." },
+];
+
+const originalEnv = {
+  apiKey: process.env.GEMINI_API_KEY,
+  model: process.env.GEMINI_MODEL,
+};
+
+afterEach(() => {
+  restoreEnv("GEMINI_API_KEY", originalEnv.apiKey);
+  restoreEnv("GEMINI_MODEL", originalEnv.model);
+});
+
+function restoreEnv(key: string, value: string | undefined) {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+function geminiResponse(text: string): Response {
+  return new Response(
+    JSON.stringify({
+      candidates: [{ content: { parts: [{ text }] } }],
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+describe("GeminiContentProvider", () => {
+  it("calls generateContent with the configured model, API key header, JSON schema, and full prompt inputs", async () => {
+    delete process.env.GEMINI_MODEL;
+    let capturedUrl = "";
+    let capturedInit: RequestInit | undefined;
+    const provider = new GeminiContentProvider({
+      apiKey: "test-gemini-key",
+      fetch: async (url, init) => {
+        capturedUrl = String(url);
+        capturedInit = init;
+        return geminiResponse(JSON.stringify({ directions: DIRECTIONS }));
+      },
+    });
+
+    const result = await provider.proposeDirections(INPUT);
+
+    expect(result).toEqual(DIRECTIONS);
+    expect(capturedUrl).toBe(
+      `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_GEMINI_MODEL}:generateContent`,
+    );
+    expect(capturedInit?.method).toBe("POST");
+    const headers = capturedInit?.headers as Record<string, string>;
+    expect(headers["x-goog-api-key"]).toBe("test-gemini-key");
+    expect(headers["content-type"]).toBe("application/json");
+
+    const body = JSON.parse(String(capturedInit?.body)) as {
+      contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+      generationConfig: {
+        responseMimeType: string;
+        responseSchema: unknown;
+        temperature: number;
+      };
+    };
+    expect(body.generationConfig.responseMimeType).toBe("application/json");
+    expect(body.generationConfig.responseSchema).toMatchObject({
+      type: "OBJECT",
+      properties: {
+        directions: {
+          type: "ARRAY",
+          minItems: 3,
+          maxItems: 5,
+          items: {
+            type: "OBJECT",
+            properties: {
+              name: { type: "STRING" },
+              description: { type: "STRING" },
+            },
+            required: ["name", "description"],
+          },
+        },
+      },
+      required: ["directions"],
+    });
+
+    const prompt = body.contents[0].parts[0].text;
+    expect(prompt).toContain("Spanish");
+    expect(prompt).toContain("I teach ceramicists how to price their work.");
+    expect(prompt).toContain("Independent studio potters.");
+    expect(prompt).toContain("Instagram, YouTube, Substack");
+    expect(prompt).toContain("attracting customers");
+    expect(prompt).toContain("Focus on seasonal drops.");
+  });
+
+  it("reads the model and API key from environment variables", async () => {
+    process.env.GEMINI_API_KEY = "env-key";
+    process.env.GEMINI_MODEL = "gemini-custom-model";
+    let capturedUrl = "";
+    let capturedKey = "";
+    const provider = new GeminiContentProvider({
+      fetch: async (url, init) => {
+        capturedUrl = String(url);
+        capturedKey = (init?.headers as Record<string, string>)[
+          "x-goog-api-key"
+        ];
+        return geminiResponse(JSON.stringify({ directions: DIRECTIONS }));
+      },
+    });
+
+    await provider.proposeDirections(INPUT);
+
+    expect(capturedUrl).toContain("/models/gemini-custom-model:generateContent");
+    expect(capturedKey).toBe("env-key");
+  });
+
+  it("requires a Gemini API key before attempting a request", async () => {
+    delete process.env.GEMINI_API_KEY;
+    const provider = new GeminiContentProvider({
+      fetch: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+
+    await expect(provider.proposeDirections(INPUT)).rejects.toBeInstanceOf(
+      GenerationError,
+    );
+  });
+
+  it("maps network failures and invalid responses to transient errors", async () => {
+    const networkProvider = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => {
+        throw new TypeError("network down");
+      },
+    });
+    await expect(networkProvider.proposeDirections(INPUT)).rejects.toBeInstanceOf(
+      TransientGenerationError,
+    );
+
+    const badJsonProvider = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => geminiResponse("not valid json"),
+    });
+    await expect(badJsonProvider.proposeDirections(INPUT)).rejects.toBeInstanceOf(
+      TransientGenerationError,
+    );
+
+    const wrongShapeProvider = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => geminiResponse(JSON.stringify({ items: DIRECTIONS })),
+    });
+    await expect(
+      wrongShapeProvider.proposeDirections(INPUT),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
+  });
+
+  it("classifies Gemini HTTP errors into quota, transient, and persistent failures", () => {
+    const quota = geminiErrorFromHttpResponse(
+      429,
+      JSON.stringify({
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          message:
+            "You exceeded your current quota, please check your plan and billing details.",
+        },
+      }),
+    );
+    expect(quota).toBeInstanceOf(QuotaExhaustedError);
+
+    const rateLimit = geminiErrorFromHttpResponse(
+      429,
+      JSON.stringify({
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          message:
+            "Quota exceeded for quota metric 'Generate Content API requests per minute'.",
+        },
+      }),
+    );
+    expect(rateLimit).toBeInstanceOf(TransientGenerationError);
+
+    expect(geminiErrorFromHttpResponse(503, "{}")).toBeInstanceOf(
+      TransientGenerationError,
+    );
+    expect(geminiErrorFromHttpResponse(400, "{}")).toBeInstanceOf(
+      GenerationError,
+    );
+    expect(geminiErrorFromHttpResponse(401, "{}")).toBeInstanceOf(
+      GenerationError,
+    );
+  });
+
+  it("builds a localized prompt including every onboarding input", () => {
+    const prompt = buildDirectionPrompt({
+      ...INPUT,
+      language: "French",
+    });
+    expect(prompt).toContain("French");
+    expect(prompt).toContain("I teach ceramicists how to price their work.");
+    expect(prompt).toContain("Independent studio potters.");
+    expect(prompt).toContain("Pricing scripts they can reuse.");
+    expect(prompt).toContain("Ten years running a profitable studio.");
+    expect(prompt).toContain("Instagram, YouTube, Substack");
+    expect(prompt).toContain("attracting customers");
+  });
+});
+
+describe("DeterministicContentProvider and runtime provider selection", () => {
+  it("returns deterministic 3-5 plausible directions in the selected language", async () => {
+    const provider = new DeterministicContentProvider();
+
+    const first = await provider.proposeDirections(INPUT);
+    const second = await provider.proposeDirections(INPUT);
+    const english = await provider.proposeDirections({
+      ...INPUT,
+      language: "English",
+    });
+
+    expect(first).toEqual(second);
+    expect(first.length).toBeGreaterThanOrEqual(3);
+    expect(first.length).toBeLessThanOrEqual(5);
+    for (const direction of first) {
+      expect(direction.name.trim().length).toBeGreaterThan(0);
+      expect(direction.description.trim().length).toBeGreaterThan(0);
+    }
+    expect(english).not.toEqual(first);
+  });
+
+  it("uses deterministic generation in local mode or when no Gemini key is configured", () => {
+    delete process.env.GEMINI_API_KEY;
+    expect(
+      createContentProvider({ localMode: false, deterministicDelayMs: 0 }),
+    ).toBeInstanceOf(DeterministicContentProvider);
+    expect(
+      createContentProvider({ localMode: true, deterministicDelayMs: 0 }),
+    ).toBeInstanceOf(DeterministicContentProvider);
+
+    process.env.GEMINI_API_KEY = "key";
+    expect(createContentProvider({ localMode: true })).toBeInstanceOf(
+      DeterministicContentProvider,
+    );
+    expect(createContentProvider({ localMode: false })).toBeInstanceOf(
+      GeminiContentProvider,
+    );
+  });
+});

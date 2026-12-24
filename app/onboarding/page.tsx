@@ -6,6 +6,7 @@ import { BrandLink } from "@/components/sonder/brand";
 import { GoogleIcon } from "@/components/sonder/google-icon";
 import { OnboardingFlow } from "@/components/sonder/onboarding-flow";
 import { getCurrentProfile } from "@/lib/auth";
+import { getSonderService } from "@/lib/sonder/runtime";
 
 export const metadata: Metadata = {
   title: "Onboarding",
@@ -17,6 +18,9 @@ export default async function OnboardingPage(): Promise<ReactNode> {
   const profile = await getCurrentProfile();
   if (!profile) redirect("/sign-in");
   if (profile.onboardedAt) redirect("/today");
+
+  const service = await getSonderService();
+  const activeDirections = await service.getActiveDirections(profile.id);
 
   return (
     <div className="min-h-dvh bg-background">
@@ -48,6 +52,7 @@ export default async function OnboardingPage(): Promise<ReactNode> {
         <OnboardingFlow
           initialLanguage={profile.language}
           initialAnswers={profile.answers}
+          initialDirections={activeDirections}
         />
       </main>
     </div>

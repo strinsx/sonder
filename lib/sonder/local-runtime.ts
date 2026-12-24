@@ -1,3 +1,4 @@
+import { createContentProvider } from "./providers";
 import { createSonderService, type SonderService } from "./service";
 import { MemoryRepository } from "./memory-repository";
 
@@ -27,6 +28,7 @@ export function getLocalService(): SonderService {
   if (!globalStore.__sonderLocalService) {
     globalStore.__sonderLocalService = createSonderService({
       repo: getLocalRepository(),
+      provider: createContentProvider({ localMode: true }),
     });
   }
   return globalStore.__sonderLocalService;

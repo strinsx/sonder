@@ -1,12 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ConflictError, NotFoundError } from "./errors";
-import type { SonderRepository } from "./repository";
+import type {
+  ListContentDirectionsOptions,
+  SonderRepository,
+} from "./repository";
 import {
   createEmptyAnswers,
   normalizeAnswers,
 } from "./validation";
 import type {
+  ContentDirection,
+  ContentDirectionStatus,
   CreatorProfile,
   LanguagePreference,
   OnboardingAnswers,
@@ -25,6 +30,17 @@ export type ProfileRow = {
   reminders_enabled: boolean;
   created_at: string;
   updated_at: string;
+};
+
+export type ContentDirectionRow = {
+  id: string;
+  creator_id: string;
+  name: string;
+  description: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  retired_at: string | null;
 };
 
 export class SupabaseRepository implements SonderRepository {
@@ -86,6 +102,118 @@ export class SupabaseRepository implements SonderRepository {
     if (error) throw error;
     return (data ?? []).map((row) => profileFromRow(row as ProfileRow));
   }
+
+  async listContentDirections(
+    creatorId: string,
+    options: ListContentDirectionsOptions = {},
+  ): Promise<ContentDirection[]> {
+    let query = this.client
+      .from("content_directions")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.status) {
+      query = query.eq("status", options.status);
+    }
+    const { data, error } = await query
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as ContentDirectionRow[]).map(
+      contentDirectionFromRow,
+    );
+  }
+
+  async insertContentDirection(
+    direction: ContentDirection,
+  ): Promise<ContentDirection> {
+    const { data, error } = await this.client
+      .from("content_directions")
+      .insert(contentDirectionToRow(direction))
+      .select("*")
+      .single<ContentDirectionRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Content Direction with this id already exists.",
+        );
+      }
+      throw error;
+    }
+    return contentDirectionFromRow(data);
+  }
+
+  async updateContentDirection(
+    direction: ContentDirection,
+  ): Promise<ContentDirection> {
+    const { data, error } = await this.client
+      .from("content_directions")
+      .update({
+        name: direction.name,
+        description: direction.description,
+        status: direction.status,
+        retired_at: direction.retiredAt,
+        updated_at: direction.updatedAt,
+      })
+      .eq("id", direction.id)
+      .eq("creator_id", direction.creatorId)
+      .select("*")
+      .maybeSingle<ContentDirectionRow>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Content Direction not found.");
+    return contentDirectionFromRow(data);
+  }
+
+  async retireContentDirection(
+    creatorId: string,
+    directionId: string,
+    retiredAt: string,
+  ): Promise<ContentDirection> {
+    const { data, error } = await this.client
+      .from("content_directions")
+      .update({
+        status: "retired",
+        retired_at: retiredAt,
+        updated_at: retiredAt,
+      })
+      .eq("id", directionId)
+      .eq("creator_id", creatorId)
+      .select("*")
+      .maybeSingle<ContentDirectionRow>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Content Direction not found.");
+    return contentDirectionFromRow(data);
+  }
+}
+
+function contentDirectionToRow(
+  direction: ContentDirection,
+): ContentDirectionRow {
+  return {
+    id: direction.id,
+    creator_id: direction.creatorId,
+    name: direction.name,
+    description: direction.description,
+    status: direction.status,
+    created_at: direction.createdAt,
+    updated_at: direction.updatedAt,
+    retired_at: direction.retiredAt,
+  };
+}
+
+function contentDirectionFromRow(
+  row: ContentDirectionRow,
+): ContentDirection {
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    name: row.name,
+    description: row.description,
+    status: (row.status === "retired" ? "retired" : "active") as
+      ContentDirectionStatus,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    retiredAt: row.retired_at,
+  };
 }
 
 function profileToRow(profile: CreatorProfile): ProfileRow {

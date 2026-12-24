@@ -2,6 +2,7 @@ import { isLocalMode } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import { getLocalService } from "./local-runtime";
+import { createContentProvider } from "./providers";
 import { SupabaseRepository } from "./supabase-repository";
 import { createSonderService, type SonderService } from "./service";
 
@@ -16,5 +17,6 @@ export async function getSonderService(): Promise<SonderService> {
   const client = await createSupabaseServerClient();
   return createSonderService({
     repo: new SupabaseRepository(client),
+    provider: createContentProvider({ localMode: false }),
   });
 }
