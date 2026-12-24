@@ -346,7 +346,7 @@ export function OnboardingFlow({
       toast.success("Onboarding complete", {
         description: `Weekly Quota set to ${piecesLabel(quota)} per week. Your first Deck is ready when you are.`,
       });
-      router.push("/today");
+      router.push("/today?welcome=1");
       router.refresh();
     } catch {
       setCompleteError(
