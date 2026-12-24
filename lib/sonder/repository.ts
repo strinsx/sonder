@@ -1,5 +1,6 @@
 import type {
   Commitment,
+  CommitmentStatus,
   ContentDirection,
   ContentDirectionStatus,
   CreatorProfile,
@@ -10,6 +11,10 @@ import type {
 
 export type ListContentDirectionsOptions = {
   status?: ContentDirectionStatus;
+};
+
+export type ListCommitmentsOptions = {
+  status?: CommitmentStatus;
 };
 
 /**
@@ -49,6 +54,7 @@ export interface SonderRepository {
     lastViewedIndex: number,
   ): Promise<Deck>;
   listIdeaCards(creatorId: string, deckId: string): Promise<IdeaCard[]>;
+  updateIdeaCard(card: IdeaCard): Promise<IdeaCard>;
   /**
    * Persists a Deck and all of its Content Ideas atomically. If any card
    * cannot be persisted, no partial Deck is left behind.
@@ -64,10 +70,17 @@ export interface SonderRepository {
     cards: IdeaCard[],
   ): Promise<void>;
 
+  getCommitment(creatorId: string, commitmentId: string): Promise<Commitment | null>;
   getCommitmentForLocalDay(
     creatorId: string,
     localDay: string,
   ): Promise<Commitment | null>;
+  listCommitments(
+    creatorId: string,
+    options?: ListCommitmentsOptions,
+  ): Promise<Commitment[]>;
+  insertCommitment(commitment: Commitment): Promise<Commitment>;
+  updateCommitment(commitment: Commitment): Promise<Commitment>;
   getDayOutcomeForLocalDay(
     creatorId: string,
     localDay: string,

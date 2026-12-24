@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  ListCommitmentsOptions,
   ListContentDirectionsOptions,
   SonderRepository,
 } from "./repository";
@@ -148,6 +149,26 @@ export class MemoryRepository implements SonderRepository {
       .map(clone);
   }
 
+  async updateIdeaCard(card: IdeaCard): Promise<IdeaCard> {
+    const existing = this.ideaCards.get(card.id);
+    if (!existing || existing.creatorId !== card.creatorId) {
+      throw new NotFoundError("Content Idea not found.");
+    }
+    for (const other of this.ideaCards.values()) {
+      if (
+        other.id !== card.id &&
+        other.deckId === card.deckId &&
+        other.position === card.position
+      ) {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+    }
+    this.ideaCards.set(card.id, clone(card));
+    return clone(card);
+  }
+
   async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
     this.validateDeckWithCards(deck, cards);
 
@@ -224,6 +245,15 @@ export class MemoryRepository implements SonderRepository {
     }
   }
 
+  async getCommitment(
+    creatorId: string,
+    commitmentId: string,
+  ): Promise<Commitment | null> {
+    const commitment = this.commitments.get(commitmentId);
+    if (!commitment || commitment.creatorId !== creatorId) return null;
+    return clone(commitment);
+  }
+
   async getCommitmentForLocalDay(
     creatorId: string,
     localDay: string,
@@ -237,6 +267,64 @@ export class MemoryRepository implements SonderRepository {
       }
     }
     return null;
+  }
+
+  async listCommitments(
+    creatorId: string,
+    options: ListCommitmentsOptions = {},
+  ): Promise<Commitment[]> {
+    return [...this.commitments.values()]
+      .filter(
+        (commitment) =>
+          commitment.creatorId === creatorId &&
+          (options.status === undefined ||
+            commitment.status === options.status),
+      )
+      .sort(
+        (a, b) =>
+          a.localDay.localeCompare(b.localDay) ||
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(clone);
+  }
+
+  async insertCommitment(commitment: Commitment): Promise<Commitment> {
+    if (this.commitments.has(commitment.id)) {
+      throw new ConflictError("A Commitment with this id already exists.");
+    }
+    for (const existing of this.commitments.values()) {
+      if (
+        existing.creatorId === commitment.creatorId &&
+        existing.localDay === commitment.localDay
+      ) {
+        throw new ConflictError(
+          "A Commitment already exists for this Creator and Local Day.",
+        );
+      }
+    }
+    this.commitments.set(commitment.id, clone(commitment));
+    return clone(commitment);
+  }
+
+  async updateCommitment(commitment: Commitment): Promise<Commitment> {
+    const existing = this.commitments.get(commitment.id);
+    if (!existing || existing.creatorId !== commitment.creatorId) {
+      throw new NotFoundError("Commitment not found.");
+    }
+    for (const other of this.commitments.values()) {
+      if (
+        other.id !== commitment.id &&
+        other.creatorId === commitment.creatorId &&
+        other.localDay === commitment.localDay
+      ) {
+        throw new ConflictError(
+          "A Commitment already exists for this Creator and Local Day.",
+        );
+      }
+    }
+    this.commitments.set(commitment.id, clone(commitment));
+    return clone(commitment);
   }
 
   async getDayOutcomeForLocalDay(

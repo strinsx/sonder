@@ -92,8 +92,16 @@ export type TodayState = {
   cards: IdeaCard[];
   commitment: Commitment | null;
   dayOutcome: DayOutcome | null;
+  canLock: boolean;
+  lockDisabledReason: string | null;
   directions: ContentDirection[];
   profile: CreatorProfile;
+};
+
+export type LockIdeaInput = {
+  deckId: string;
+  cardId: string;
+  timezone?: string;
 };
 
 type NormalizedDeckCard = {
@@ -113,6 +121,29 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 
 function sortCardsByPosition(cards: IdeaCard[]): IdeaCard[] {
   return [...cards].sort((a, b) => a.position - b.position);
+}
+
+function lockAvailability(
+  commitment: Commitment | null,
+  dayOutcome: DayOutcome | null,
+): Pick<TodayState, "canLock" | "lockDisabledReason"> {
+  if (commitment) {
+    return {
+      canLock: false,
+      lockDisabledReason:
+        commitment.status === "active"
+          ? "You already Locked a Content Idea today. Keep browsing your Deck while the timer runs."
+          : "Today's Commitment is closed. You can Lock another Content Idea tomorrow.",
+    };
+  }
+  if (dayOutcome) {
+    return {
+      canLock: false,
+      lockDisabledReason:
+        "Today is already resolved. You can Lock another Content Idea tomorrow.",
+    };
+  }
+  return { canLock: true, lockDisabledReason: null };
 }
 
 export function createSonderService(deps: SonderServiceDeps) {
@@ -728,6 +759,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       cards,
       commitment,
       dayOutcome,
+      ...lockAvailability(commitment, dayOutcome),
       directions,
       profile,
     };
@@ -808,6 +840,7 @@ export function createSonderService(deps: SonderServiceDeps) {
         cards,
         commitment,
         dayOutcome,
+        ...lockAvailability(commitment, dayOutcome),
         directions,
         profile,
       };
@@ -891,6 +924,7 @@ export function createSonderService(deps: SonderServiceDeps) {
             cards: racedCards,
             commitment,
             dayOutcome,
+            ...lockAvailability(commitment, dayOutcome),
             directions,
             profile,
           };
@@ -911,9 +945,164 @@ export function createSonderService(deps: SonderServiceDeps) {
       cards,
       commitment,
       dayOutcome,
+      ...lockAvailability(commitment, dayOutcome),
       directions,
       profile,
     };
+  }
+
+  async function getActiveCommitment(
+    creatorId: string,
+  ): Promise<Commitment | null> {
+    await requireProfile(creatorId);
+    const active = await repo.listCommitments(creatorId, {
+      status: "active",
+    });
+    if (active.length === 0) return null;
+    return [...active].sort(
+      (a, b) =>
+        b.lockedAt.localeCompare(a.lockedAt) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.id.localeCompare(a.id),
+    )[0];
+  }
+
+  async function lockIdea(
+    creatorId: string,
+    input: LockIdeaInput,
+  ): Promise<TodayState> {
+    const profile = await requireProfile(creatorId);
+    if (!profile.onboardedAt) {
+      throw new ValidationError(
+        "Complete onboarding before Locking a Content Idea.",
+      );
+    }
+
+    const deckId =
+      typeof input?.deckId === "string" ? input.deckId.trim() : "";
+    if (!deckId) {
+      throw new ValidationError("A Deck id is required to Lock a Content Idea.");
+    }
+    const cardId =
+      typeof input?.cardId === "string" ? input.cardId.trim() : "";
+    if (!cardId) {
+      throw new ValidationError(
+        "A Content Idea id is required to Lock a Content Idea.",
+      );
+    }
+    const timezone =
+      input?.timezone === undefined
+        ? resolveTimezone(profile)
+        : validateTimezone(input.timezone);
+    const now = clock();
+    const localDay = localDayString(now, timezone);
+
+    const deck = await repo.getDeck(creatorId, deckId);
+    if (!deck) {
+      throw new NotFoundError("Deck not found.");
+    }
+    const expiresMs = Date.parse(deck.expiresAt);
+    if (
+      !Number.isFinite(expiresMs) ||
+      now.getTime() >= expiresMs ||
+      deck.localDay !== localDay
+    ) {
+      throw new ConflictError(
+        "This Deck has expired. Start today's Deck to Lock a Content Idea.",
+      );
+    }
+
+    const cards = await repo.listIdeaCards(creatorId, deckId);
+    const card = cards.find((candidate) => candidate.id === cardId);
+    if (!card) {
+      throw new NotFoundError("Content Idea not found.");
+    }
+    if (card.state !== "available") {
+      throw new ConflictError(
+        "This Content Idea is no longer available to Lock.",
+      );
+    }
+
+    const [existingCommitment, dayOutcome] = await Promise.all([
+      repo.getCommitmentForLocalDay(creatorId, localDay),
+      repo.getDayOutcomeForLocalDay(creatorId, localDay),
+    ]);
+    if (existingCommitment) {
+      throw new ConflictError(
+        "A Commitment already exists for this Local Day. You can Lock another Content Idea tomorrow.",
+      );
+    }
+    if (dayOutcome) {
+      throw new ConflictError(
+        "This Local Day is already resolved. You can Lock another Content Idea tomorrow.",
+      );
+    }
+
+    const lockedAt = now.toISOString();
+    const deadlineAt = nextLocalMidnight(now, timezone).toISOString();
+    const commitment: Commitment = {
+      id: ids(),
+      creatorId,
+      deckId,
+      localDay,
+      ideaCardId: card.id,
+      directionId: card.directionId,
+      ideaSnapshot: {
+        directionName: card.directionName,
+        hook: card.hook,
+        angle: card.angle,
+        format: card.format,
+        platform: card.platform,
+      },
+      directionSnapshot: {
+        id: card.directionId,
+        name: card.directionName,
+      },
+      lockedAt,
+      deadlineAt,
+      status: "active",
+      resolvedAt: null,
+      publishNoteOrLink: null,
+      threeHourReminderSentAt: null,
+      createdAt: lockedAt,
+      updatedAt: lockedAt,
+    };
+
+    const lockedCard: IdeaCard = {
+      ...card,
+      state: "locked",
+      updatedAt: lockedAt,
+    };
+    let cardUpdated = false;
+    try {
+      await repo.updateIdeaCard(lockedCard);
+      cardUpdated = true;
+      await repo.insertCommitment(commitment);
+    } catch (error) {
+      if (cardUpdated) {
+        try {
+          // If a concurrent Lock already won with this same Content Idea, keep
+          // the card Locked; otherwise roll back the card state change.
+          let keepLocked = false;
+          if (error instanceof ConflictError) {
+            const winner = await repo.getCommitmentForLocalDay(
+              creatorId,
+              localDay,
+            );
+            keepLocked = winner?.ideaCardId === card.id;
+          }
+          if (!keepLocked) {
+            await repo.updateIdeaCard(card);
+          }
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      throw error;
+    }
+
+    const directions = await getActiveDirections(creatorId);
+    return loadTodayState(profile, timezone, directions, now);
   }
 
   return {
@@ -935,7 +1124,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     assertCanGenerateDeck,
     getTodayState,
     getDeckState: getTodayState,
+    getActiveCommitment,
     startDeck,
+    lockIdea,
     updateLastViewedIndex,
   };
 }
