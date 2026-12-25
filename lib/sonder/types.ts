@@ -317,6 +317,32 @@ export type PushSubscription = {
   createdAt: string;
 };
 
+export type PushReminderKind = "start" | "three_hour";
+
+export type CommitmentReminderStatus = "pending" | "sent" | "cancelled";
+
+export type CommitmentReminder = {
+  id: string;
+  creatorId: string;
+  commitmentId: string;
+  kind: PushReminderKind;
+  dueAt: string;
+  status: CommitmentReminderStatus;
+  sentAt: string | null;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PushNotificationPayload = {
+  kind: PushReminderKind;
+  commitmentId: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+};
+
 export type WeeklyQuotaSuggestion = {
   suggested: number;
   reason: string;

@@ -15,6 +15,7 @@ import {
   type LanguagePreference,
   type OnboardingAnswers,
   type Platform,
+  type PushSubscriptionKeys,
   type SessionUser,
 } from "./types";
 
@@ -53,6 +54,73 @@ export function validateTimezone(value: unknown): string {
     throw new ValidationError(`Invalid timezone: ${timezone}`);
   }
   return timezone;
+}
+
+export function validatePushEndpoint(value: unknown): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new ValidationError("A push subscription endpoint is required.");
+  }
+  const endpoint = value.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new ValidationError(
+      "Push subscription endpoint must be a valid HTTPS URL.",
+    );
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ValidationError(
+      "Push subscription endpoint must be a valid HTTPS URL.",
+    );
+  }
+  return endpoint;
+}
+
+export function validatePushSubscriptionInput(value: unknown): {
+  endpoint: string;
+  keys: PushSubscriptionKeys;
+} {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new ValidationError("Push subscription must be an object.");
+  }
+  const record = value as Record<string, unknown>;
+  const endpoint = validatePushEndpoint(record.endpoint);
+
+  const rawKeys = record.keys;
+  if (
+    rawKeys === null ||
+    typeof rawKeys !== "object" ||
+    Array.isArray(rawKeys)
+  ) {
+    throw new ValidationError(
+      "Push subscription keys must include p256dh and auth.",
+    );
+  }
+  const keysRecord = rawKeys as Record<string, unknown>;
+  if (
+    typeof keysRecord.p256dh !== "string" ||
+    keysRecord.p256dh.trim().length === 0
+  ) {
+    throw new ValidationError(
+      "Push subscription keys must include p256dh and auth.",
+    );
+  }
+  if (
+    typeof keysRecord.auth !== "string" ||
+    keysRecord.auth.trim().length === 0
+  ) {
+    throw new ValidationError(
+      "Push subscription keys must include p256dh and auth.",
+    );
+  }
+  return {
+    endpoint,
+    keys: {
+      p256dh: keysRecord.p256dh.trim(),
+      auth: keysRecord.auth.trim(),
+    },
+  };
 }
 
 export function validateWeeklyQuota(value: unknown): number {

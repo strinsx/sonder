@@ -35,6 +35,8 @@ export default defineConfig({
       SONDER_LOCAL_MODE: "1",
       SONDER_E2E_RESET: "1",
       NEXT_TELEMETRY_DISABLED: "1",
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY:
+        "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
     },
   },
 });

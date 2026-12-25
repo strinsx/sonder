@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  ListCommitmentRemindersOptions,
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
@@ -14,6 +15,8 @@ import {
 } from "./validation";
 import type {
   Commitment,
+  CommitmentReminder,
+  CommitmentReminderStatus,
   CommitmentStatus,
   ContentDirection,
   ContentDirectionStatus,
@@ -28,6 +31,8 @@ import type {
   IdeaSnapshot,
   LanguagePreference,
   OnboardingAnswers,
+  PushReminderKind,
+  PushSubscription,
   RejectionEvent,
 } from "./types";
 
@@ -122,6 +127,27 @@ export type RejectionEventRow = {
   replacement_card_id: string;
   rejected_idea_snapshot: unknown;
   created_at: string;
+};
+
+export type PushSubscriptionRow = {
+  id: string;
+  creator_id: string;
+  endpoint: string;
+  keys: unknown;
+  created_at: string;
+};
+
+export type CommitmentReminderRow = {
+  id: string;
+  creator_id: string;
+  commitment_id: string;
+  kind: string;
+  due_at: string;
+  status: string;
+  sent_at: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 export class SupabaseRepository implements SonderRepository {
@@ -704,6 +730,183 @@ export class SupabaseRepository implements SonderRepository {
     if (error) throw error;
     return ((data ?? []) as RejectionEventRow[]).map(rejectionEventFromRow);
   }
+
+  async listPushSubscriptions(
+    creatorId: string,
+  ): Promise<PushSubscription[]> {
+    const { data, error } = await this.client
+      .from("push_subscriptions")
+      .select("*")
+      .eq("creator_id", creatorId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as PushSubscriptionRow[]).map(
+      pushSubscriptionFromRow,
+    );
+  }
+
+  async upsertPushSubscription(
+    subscription: PushSubscription,
+  ): Promise<PushSubscription> {
+    const { data: existing, error: existingError } = await this.client
+      .from("push_subscriptions")
+      .select("*")
+      .eq("creator_id", subscription.creatorId)
+      .eq("endpoint", subscription.endpoint)
+      .maybeSingle<PushSubscriptionRow>();
+    if (existingError) throw existingError;
+
+    if (existing) {
+      const { data, error } = await this.client
+        .from("push_subscriptions")
+        .update({ keys: subscription.keys })
+        .eq("id", existing.id)
+        .eq("creator_id", subscription.creatorId)
+        .select("*")
+        .maybeSingle<PushSubscriptionRow>();
+      if (error) throw error;
+      if (!data) throw new NotFoundError("Push subscription not found.");
+      return pushSubscriptionFromRow(data);
+    }
+
+    const { data, error } = await this.client
+      .from("push_subscriptions")
+      .insert(pushSubscriptionToRow(subscription))
+      .select("*")
+      .single<PushSubscriptionRow>();
+    if (error) {
+      if (error.code === "23505") {
+        const raced = await this.listPushSubscriptions(subscription.creatorId);
+        const match = raced.find(
+          (candidate) => candidate.endpoint === subscription.endpoint,
+        );
+        if (match) {
+          return this.upsertPushSubscription({
+            ...subscription,
+            id: match.id,
+            createdAt: match.createdAt,
+          });
+        }
+      }
+      throw error;
+    }
+    return pushSubscriptionFromRow(data);
+  }
+
+  async deletePushSubscription(
+    creatorId: string,
+    endpoint: string,
+  ): Promise<boolean> {
+    const { data, error } = await this.client
+      .from("push_subscriptions")
+      .delete()
+      .eq("creator_id", creatorId)
+      .eq("endpoint", endpoint)
+      .select("id");
+    if (error) throw error;
+    return (data ?? []).length > 0;
+  }
+
+  async listCommitmentReminders(
+    creatorId: string,
+    options: ListCommitmentRemindersOptions = {},
+  ): Promise<CommitmentReminder[]> {
+    let query = this.client
+      .from("commitment_reminders")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.commitmentId !== undefined) {
+      query = query.eq("commitment_id", options.commitmentId);
+    }
+    if (options.status !== undefined) {
+      query = query.eq("status", options.status);
+    }
+    if (options.kind !== undefined) {
+      query = query.eq("kind", options.kind);
+    }
+    const { data, error } = await query
+      .order("due_at", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as CommitmentReminderRow[]).map(
+      commitmentReminderFromRow,
+    );
+  }
+
+  async upsertCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder> {
+    const { data: existing, error: existingError } = await this.client
+      .from("commitment_reminders")
+      .select("*")
+      .eq("creator_id", reminder.creatorId)
+      .eq("commitment_id", reminder.commitmentId)
+      .eq("kind", reminder.kind)
+      .maybeSingle<CommitmentReminderRow>();
+    if (existingError) throw existingError;
+
+    if (existing) {
+      const { data, error } = await this.client
+        .from("commitment_reminders")
+        .update({
+          due_at: reminder.dueAt,
+          status: reminder.status,
+          sent_at: reminder.sentAt,
+          cancelled_at: reminder.cancelledAt,
+          updated_at: reminder.updatedAt,
+        })
+        .eq("id", existing.id)
+        .eq("creator_id", reminder.creatorId)
+        .select("*")
+        .maybeSingle<CommitmentReminderRow>();
+      if (error) throw error;
+      if (!data) throw new NotFoundError("Commitment reminder not found.");
+      return commitmentReminderFromRow(data);
+    }
+
+    const { data, error } = await this.client
+      .from("commitment_reminders")
+      .insert(commitmentReminderToRow(reminder))
+      .select("*")
+      .single<CommitmentReminderRow>();
+    if (error) {
+      if (error.code === "23505") {
+        const raced = await this.listCommitmentReminders(reminder.creatorId, {
+          commitmentId: reminder.commitmentId,
+          kind: reminder.kind,
+        });
+        const match = raced[0];
+        if (match) {
+          return this.upsertCommitmentReminder({ ...reminder, id: match.id });
+        }
+      }
+      throw error;
+    }
+    return commitmentReminderFromRow(data);
+  }
+
+  async updateCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder> {
+    const { data, error } = await this.client
+      .from("commitment_reminders")
+      .update({
+        due_at: reminder.dueAt,
+        status: reminder.status,
+        sent_at: reminder.sentAt,
+        cancelled_at: reminder.cancelledAt,
+        updated_at: reminder.updatedAt,
+      })
+      .eq("id", reminder.id)
+      .eq("creator_id", reminder.creatorId)
+      .select("*")
+      .maybeSingle<CommitmentReminderRow>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Commitment reminder not found.");
+    return commitmentReminderFromRow(data);
+  }
 }
 
 function deckToRow(deck: Deck): DeckRow {
@@ -911,6 +1114,69 @@ function rejectionEventFromRow(row: RejectionEventRow): RejectionEvent {
     replacementCardId: row.replacement_card_id,
     rejectedIdeaSnapshot: ideaSnapshotFromValue(row.rejected_idea_snapshot),
     createdAt: row.created_at,
+  };
+}
+
+function pushSubscriptionToRow(
+  subscription: PushSubscription,
+): PushSubscriptionRow {
+  return {
+    id: subscription.id,
+    creator_id: subscription.creatorId,
+    endpoint: subscription.endpoint,
+    keys: subscription.keys,
+    created_at: subscription.createdAt,
+  };
+}
+
+function pushSubscriptionFromRow(row: PushSubscriptionRow): PushSubscription {
+  const keys = snapshotObject(row.keys);
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    endpoint: row.endpoint,
+    keys: {
+      p256dh: typeof keys.p256dh === "string" ? keys.p256dh : "",
+      auth: typeof keys.auth === "string" ? keys.auth : "",
+    },
+    createdAt: row.created_at,
+  };
+}
+
+function commitmentReminderToRow(
+  reminder: CommitmentReminder,
+): CommitmentReminderRow {
+  return {
+    id: reminder.id,
+    creator_id: reminder.creatorId,
+    commitment_id: reminder.commitmentId,
+    kind: reminder.kind,
+    due_at: reminder.dueAt,
+    status: reminder.status,
+    sent_at: reminder.sentAt,
+    cancelled_at: reminder.cancelledAt,
+    created_at: reminder.createdAt,
+    updated_at: reminder.updatedAt,
+  };
+}
+
+function commitmentReminderFromRow(
+  row: CommitmentReminderRow,
+): CommitmentReminder {
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    commitmentId: row.commitment_id,
+    kind: (row.kind === "three_hour" ? "three_hour" : "start") as
+      PushReminderKind,
+    dueAt: row.due_at,
+    status: (row.status === "sent" || row.status === "cancelled"
+      ? row.status
+      : "pending") as CommitmentReminderStatus,
+    sentAt: row.sent_at,
+    cancelledAt: row.cancelled_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 

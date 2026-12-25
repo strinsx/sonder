@@ -14,6 +14,8 @@ import type {
   WeeklyQuotaSuggestion,
 } from "./types";
 
+export { FakePushProvider } from "./fake-push";
+
 export type FakeProviderResponse =
   | ContentDirectionDraft[]
   | Error

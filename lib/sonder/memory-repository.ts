@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  ListCommitmentRemindersOptions,
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
@@ -8,11 +9,13 @@ import type {
 } from "./repository";
 import type {
   Commitment,
+  CommitmentReminder,
   ContentDirection,
   CreatorProfile,
   DayOutcome,
   Deck,
   IdeaCard,
+  PushSubscription,
   RejectionEvent,
 } from "./types";
 
@@ -28,6 +31,8 @@ export class MemoryRepository implements SonderRepository {
   private readonly commitments = new Map<string, Commitment>();
   private readonly dayOutcomes = new Map<string, DayOutcome>();
   private readonly rejectionEvents = new Map<string, RejectionEvent>();
+  private readonly pushSubscriptions = new Map<string, PushSubscription>();
+  private readonly commitmentReminders = new Map<string, CommitmentReminder>();
 
   async getProfile(creatorId: string): Promise<CreatorProfile | null> {
     const profile = this.profiles.get(creatorId);
@@ -507,6 +512,125 @@ export class MemoryRepository implements SonderRepository {
       .map(clone);
   }
 
+  async listPushSubscriptions(
+    creatorId: string,
+  ): Promise<PushSubscription[]> {
+    return [...this.pushSubscriptions.values()]
+      .filter((subscription) => subscription.creatorId === creatorId)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(clone);
+  }
+
+  async upsertPushSubscription(
+    subscription: PushSubscription,
+  ): Promise<PushSubscription> {
+    const existing = [...this.pushSubscriptions.values()].find(
+      (candidate) =>
+        candidate.creatorId === subscription.creatorId &&
+        candidate.endpoint === subscription.endpoint,
+    );
+    if (existing) {
+      const updated: PushSubscription = {
+        ...existing,
+        keys: clone(subscription.keys),
+      };
+      this.pushSubscriptions.set(existing.id, clone(updated));
+      return clone(updated);
+    }
+    if (this.pushSubscriptions.has(subscription.id)) {
+      throw new ConflictError(
+        "A push subscription with this id already exists.",
+      );
+    }
+    this.pushSubscriptions.set(subscription.id, clone(subscription));
+    return clone(subscription);
+  }
+
+  async deletePushSubscription(
+    creatorId: string,
+    endpoint: string,
+  ): Promise<boolean> {
+    let removed = false;
+    for (const [id, subscription] of this.pushSubscriptions) {
+      if (
+        subscription.creatorId === creatorId &&
+        subscription.endpoint === endpoint
+      ) {
+        this.pushSubscriptions.delete(id);
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  async listCommitmentReminders(
+    creatorId: string,
+    options: ListCommitmentRemindersOptions = {},
+  ): Promise<CommitmentReminder[]> {
+    return [...this.commitmentReminders.values()]
+      .filter(
+        (reminder) =>
+          reminder.creatorId === creatorId &&
+          (options.commitmentId === undefined ||
+            reminder.commitmentId === options.commitmentId) &&
+          (options.status === undefined ||
+            reminder.status === options.status) &&
+          (options.kind === undefined || reminder.kind === options.kind),
+      )
+      .sort(
+        (a, b) =>
+          a.dueAt.localeCompare(b.dueAt) ||
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(clone);
+  }
+
+  async upsertCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder> {
+    const existing = [...this.commitmentReminders.values()].find(
+      (candidate) =>
+        candidate.creatorId === reminder.creatorId &&
+        candidate.commitmentId === reminder.commitmentId &&
+        candidate.kind === reminder.kind,
+    );
+    if (existing) {
+      const updated: CommitmentReminder = {
+        ...existing,
+        dueAt: reminder.dueAt,
+        status: reminder.status,
+        sentAt: reminder.sentAt,
+        cancelledAt: reminder.cancelledAt,
+        updatedAt: reminder.updatedAt,
+      };
+      this.commitmentReminders.set(existing.id, clone(updated));
+      return clone(updated);
+    }
+    if (this.commitmentReminders.has(reminder.id)) {
+      throw new ConflictError(
+        "A Commitment reminder with this id already exists.",
+      );
+    }
+    this.commitmentReminders.set(reminder.id, clone(reminder));
+    return clone(reminder);
+  }
+
+  async updateCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder> {
+    const existing = this.commitmentReminders.get(reminder.id);
+    if (!existing || existing.creatorId !== reminder.creatorId) {
+      throw new NotFoundError("Commitment reminder not found.");
+    }
+    this.commitmentReminders.set(reminder.id, clone(reminder));
+    return clone(reminder);
+  }
+
   clear(): void {
     this.profiles.clear();
     this.contentDirections.clear();
@@ -515,5 +639,7 @@ export class MemoryRepository implements SonderRepository {
     this.commitments.clear();
     this.dayOutcomes.clear();
     this.rejectionEvents.clear();
+    this.pushSubscriptions.clear();
+    this.commitmentReminders.clear();
   }
 }

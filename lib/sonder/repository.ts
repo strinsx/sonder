@@ -1,5 +1,7 @@
 import type {
   Commitment,
+  CommitmentReminder,
+  CommitmentReminderStatus,
   CommitmentStatus,
   ContentDirection,
   ContentDirectionStatus,
@@ -7,6 +9,8 @@ import type {
   DayOutcome,
   Deck,
   IdeaCard,
+  PushReminderKind,
+  PushSubscription,
   RejectionEvent,
 } from "./types";
 
@@ -30,6 +34,12 @@ export type ListCommitmentsOptions = {
 export type ListDayOutcomesOptions = {
   fromLocalDay?: string;
   toLocalDay?: string;
+};
+
+export type ListCommitmentRemindersOptions = {
+  commitmentId?: string;
+  status?: CommitmentReminderStatus;
+  kind?: PushReminderKind;
 };
 
 /**
@@ -119,4 +129,24 @@ export interface SonderRepository {
     creatorId: string,
     options?: ListRejectionEventsOptions,
   ): Promise<RejectionEvent[]>;
+
+  listPushSubscriptions(creatorId: string): Promise<PushSubscription[]>;
+  upsertPushSubscription(
+    subscription: PushSubscription,
+  ): Promise<PushSubscription>;
+  deletePushSubscription(
+    creatorId: string,
+    endpoint: string,
+  ): Promise<boolean>;
+
+  listCommitmentReminders(
+    creatorId: string,
+    options?: ListCommitmentRemindersOptions,
+  ): Promise<CommitmentReminder[]>;
+  upsertCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder>;
+  updateCommitmentReminder(
+    reminder: CommitmentReminder,
+  ): Promise<CommitmentReminder>;
 }
