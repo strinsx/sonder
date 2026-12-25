@@ -1,3 +1,4 @@
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isLocalMode } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -17,6 +18,21 @@ export async function getSonderService(): Promise<SonderService> {
   const client = await createSupabaseServerClient();
   return createSonderService({
     repo: new SupabaseRepository(client),
+    provider: createContentProvider({ localMode: false }),
+  });
+}
+
+/**
+ * Server-only runtime for scheduled jobs (finalization, and later push
+ * reminders): local mode uses the shared in-memory runtime, production uses a
+ * service-role Supabase client that can read across every Creator.
+ */
+export async function getScheduledSonderService(): Promise<SonderService> {
+  if (isLocalMode()) {
+    return getLocalService();
+  }
+  return createSonderService({
+    repo: new SupabaseRepository(getSupabaseAdminClient()),
     provider: createContentProvider({ localMode: false }),
   });
 }
