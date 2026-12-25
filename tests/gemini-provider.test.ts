@@ -657,6 +657,39 @@ describe("GeminiContentProvider", () => {
     expect(prompt).toContain("Instagram, YouTube, Substack");
     expect(prompt).toContain("attracting customers");
   });
+
+  it("builds a refresh prompt with current answers and active/retired direction context", () => {
+    const prompt = buildDirectionPrompt({
+      ...INPUT,
+      mode: "refresh",
+      answers: {
+        ...INPUT.answers,
+        q1: "I now teach a small cohort of ceramicists every month.",
+      },
+      currentAnswers: INPUT.answers,
+      activeDirections: [
+        { name: "Pricing confidence", description: "Pricing guides." },
+      ],
+      retiredDirections: [
+        { name: "Studio diary", description: "Early studio notes." },
+      ],
+    });
+
+    expect(prompt).toContain("refresh");
+    expect(prompt).toMatch(/fresh/i);
+    expect(prompt).toContain(
+      "I now teach a small cohort of ceramicists every month.",
+    );
+    expect(prompt).toContain("Previous answers:");
+    expect(prompt).toContain(
+      "I teach ceramicists how to price their work.",
+    );
+    expect(prompt).toContain("Current active Content Directions");
+    expect(prompt).toContain("Pricing confidence");
+    expect(prompt).toContain("Retired Content Directions");
+    expect(prompt).toContain("Studio diary");
+    expect(prompt).toContain("distinct");
+  });
 });
 
 describe("DeterministicContentProvider and runtime provider selection", () => {

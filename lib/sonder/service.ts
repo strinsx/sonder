@@ -8,7 +8,7 @@ import {
   TransientGenerationError,
   ValidationError,
 } from "./errors";
-import { effectiveLanguage } from "./language";
+import { detectDominantLanguage, effectiveLanguage } from "./language";
 import {
   DeterministicContentProvider,
   suggestDeterministicWeeklyQuota,
@@ -90,6 +90,53 @@ export type UpdateAnswersInput = {
 export type ProposeDirectionsOverrides = {
   language?: LanguagePreference;
   answers?: Partial<OnboardingAnswers>;
+};
+
+export type DirectionRefreshState = {
+  profile: CreatorProfile;
+  answers: OnboardingAnswers;
+  language: LanguagePreference;
+  matchedLanguage: ReturnType<typeof detectDominantLanguage>;
+  writingLanguage: ReturnType<typeof effectiveLanguage>;
+  activeDirections: ContentDirection[];
+  retiredDirections: ContentDirection[];
+};
+
+export type DirectionRefreshProposal = {
+  answers: OnboardingAnswers;
+  language: LanguagePreference;
+  matchedLanguage: ReturnType<typeof detectDominantLanguage>;
+  writingLanguage: ReturnType<typeof effectiveLanguage>;
+  proposedDirections: ContentDirectionDraft[];
+  activeDirections: ContentDirection[];
+  retiredDirections: ContentDirection[];
+};
+
+export type DirectionRefreshActiveDecision = {
+  id: string;
+  action: "keep" | "replace";
+};
+
+export type DirectionRefreshProposedDecision = {
+  index: number;
+  action: "keep" | "skip";
+};
+
+export type ApplyDirectionRefreshInput = {
+  answers: OnboardingAnswers;
+  proposedDirections: ContentDirectionDraft[];
+  activeDecisions: DirectionRefreshActiveDecision[];
+  proposedDecisions: DirectionRefreshProposedDecision[];
+};
+
+export type DirectionRefreshResult = {
+  profile: CreatorProfile;
+  answers: OnboardingAnswers;
+  language: LanguagePreference;
+  matchedLanguage: ReturnType<typeof detectDominantLanguage>;
+  writingLanguage: ReturnType<typeof effectiveLanguage>;
+  activeDirections: ContentDirection[];
+  retiredDirections: ContentDirection[];
 };
 
 export type TodayTimezoneOptions = {
@@ -809,6 +856,23 @@ export function createSonderService(deps: SonderServiceDeps) {
     return { profile, isComplete: Boolean(profile.onboardedAt) };
   }
 
+  async function requestDirectionProposal(
+    input: DirectionProposalInput,
+  ): Promise<ContentDirectionDraft[]> {
+    return withGenerationRetry(async () => {
+      const proposed = await provider.proposeDirections(input);
+      try {
+        return validateContentDirectionDrafts(proposed);
+      } catch (error) {
+        throw new TransientGenerationError(
+          error instanceof Error
+            ? error.message
+            : "The model returned invalid Content Directions.",
+        );
+      }
+    }, "Sonder couldn't draft Content Directions right now. Please try again.");
+  }
+
   async function proposeDirections(
     creatorId: string,
     overrides: ProposeDirectionsOverrides = {},
@@ -824,20 +888,10 @@ export function createSonderService(deps: SonderServiceDeps) {
       language: effectiveLanguage(languagePreference, answers),
       platforms: selectedPlatforms(answers),
       goal: answers.goal,
+      mode: "onboarding",
     };
 
-    return withGenerationRetry(async () => {
-      const proposed = await provider.proposeDirections(input);
-      try {
-        return validateContentDirectionDrafts(proposed);
-      } catch (error) {
-        throw new TransientGenerationError(
-          error instanceof Error
-            ? error.message
-            : "The model returned invalid Content Directions.",
-        );
-      }
-    }, "Sonder couldn't draft Content Directions right now. Please try again.");
+    return requestDirectionProposal(input);
   }
 
   function normalizeQuotaSuggestion(
@@ -918,6 +972,299 @@ export function createSonderService(deps: SonderServiceDeps) {
     creatorId: string,
   ): Promise<ContentDirection[]> {
     return repo.listContentDirections(creatorId, { status: "active" });
+  }
+
+  function assertRefreshAnswersComplete(answers: OnboardingAnswers): void {
+    if (
+      !answers.q1.trim() ||
+      !answers.q2.trim() ||
+      !answers.q3.trim() ||
+      !answers.q4.trim()
+    ) {
+      throw new ValidationError(
+        "Answer all five Onboarding Questions before refreshing Content Directions.",
+      );
+    }
+    if (selectedPlatforms(answers).length === 0) {
+      throw new ValidationError(
+        "Select at least one publishing platform before refreshing Content Directions.",
+      );
+    }
+    if (!answers.goal) {
+      throw new ValidationError(
+        "Choose a primary goal before refreshing Content Directions.",
+      );
+    }
+  }
+
+  async function getDirectionRefreshState(
+    creatorId: string,
+  ): Promise<DirectionRefreshState> {
+    const profile = await requireProfile(creatorId);
+    const [activeDirections, retiredDirections] = await Promise.all([
+      repo.listContentDirections(creatorId, { status: "active" }),
+      repo.listContentDirections(creatorId, { status: "retired" }),
+    ]);
+    const matchedLanguage = detectDominantLanguage(profile.answers);
+    return {
+      profile,
+      answers: profile.answers,
+      language: profile.language,
+      matchedLanguage,
+      writingLanguage: effectiveLanguage(profile.language, profile.answers),
+      activeDirections,
+      retiredDirections,
+    };
+  }
+
+  async function proposeDirectionRefresh(
+    creatorId: string,
+    rawAnswers: unknown,
+  ): Promise<DirectionRefreshProposal> {
+    const profile = await requireProfile(creatorId);
+    const answers = normalizeAnswers(rawAnswers, profile.answers);
+    assertRefreshAnswersComplete(answers);
+    const [activeDirections, retiredDirections] = await Promise.all([
+      repo.listContentDirections(creatorId, { status: "active" }),
+      repo.listContentDirections(creatorId, { status: "retired" }),
+    ]);
+    const matchedLanguage = detectDominantLanguage(answers);
+    const writingLanguage = effectiveLanguage(profile.language, answers);
+    const input: DirectionProposalInput = {
+      answers,
+      language: writingLanguage,
+      platforms: selectedPlatforms(answers),
+      goal: answers.goal,
+      mode: "refresh",
+      currentAnswers: profile.answers,
+      activeDirections: activeDirections.map((direction) => ({
+        name: direction.name,
+        description: direction.description,
+      })),
+      retiredDirections: retiredDirections.map((direction) => ({
+        name: direction.name,
+        description: direction.description,
+      })),
+    };
+    const proposedDirections = await requestDirectionProposal(input);
+    return {
+      answers,
+      language: profile.language,
+      matchedLanguage,
+      writingLanguage,
+      proposedDirections,
+      activeDirections,
+      retiredDirections,
+    };
+  }
+
+  function parseActiveDecisions(
+    input: unknown,
+    activeDirections: ContentDirection[],
+  ): Map<string, "keep" | "replace"> {
+    if (!Array.isArray(input)) {
+      throw new ValidationError(
+        "Choose whether to keep or replace each active Content Direction.",
+      );
+    }
+    const decisions = new Map<string, "keep" | "replace">();
+    for (const item of input) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw new ValidationError(
+          "Each active Content Direction decision must be an object.",
+        );
+      }
+      const candidate = item as Record<string, unknown>;
+      if (
+        typeof candidate.id !== "string" ||
+        candidate.id.trim().length === 0
+      ) {
+        throw new ValidationError(
+          "Each active Content Direction decision needs a direction id.",
+        );
+      }
+      if (candidate.action !== "keep" && candidate.action !== "replace") {
+        throw new ValidationError(
+          'Active Content Direction decisions must be "keep" or "replace".',
+        );
+      }
+      const id = candidate.id.trim();
+      if (decisions.has(id)) {
+        throw new ValidationError(
+          "Each active Content Direction can only have one decision.",
+        );
+      }
+      decisions.set(id, candidate.action);
+    }
+    const activeIds = new Set(activeDirections.map((direction) => direction.id));
+    if (decisions.size !== activeDirections.length) {
+      throw new ValidationError(
+        "Include one keep or replace decision for every active Content Direction.",
+      );
+    }
+    for (const id of decisions.keys()) {
+      if (!activeIds.has(id)) {
+        throw new ValidationError(
+          "A Content Direction decision refers to an unknown or inactive Content Direction.",
+        );
+      }
+    }
+    return decisions;
+  }
+
+  function parseProposedDecisions(
+    input: unknown,
+    proposedCount: number,
+  ): Map<number, "keep" | "skip"> {
+    if (!Array.isArray(input)) {
+      throw new ValidationError(
+        "Choose whether to keep or skip each proposed Content Direction.",
+      );
+    }
+    const decisions = new Map<number, "keep" | "skip">();
+    for (const item of input) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw new ValidationError(
+          "Each proposed Content Direction decision must be an object.",
+        );
+      }
+      const candidate = item as Record<string, unknown>;
+      if (
+        typeof candidate.index !== "number" ||
+        !Number.isInteger(candidate.index) ||
+        candidate.index < 0 ||
+        candidate.index >= proposedCount
+      ) {
+        throw new ValidationError(
+          "A proposed Content Direction decision has an invalid index.",
+        );
+      }
+      if (candidate.action !== "keep" && candidate.action !== "skip") {
+        throw new ValidationError(
+          'Proposed Content Direction decisions must be "keep" or "skip".',
+        );
+      }
+      if (decisions.has(candidate.index)) {
+        throw new ValidationError(
+          "Each proposed Content Direction can only have one decision.",
+        );
+      }
+      decisions.set(candidate.index, candidate.action);
+    }
+    if (decisions.size !== proposedCount) {
+      throw new ValidationError(
+        "Include one keep or skip decision for every proposed Content Direction.",
+      );
+    }
+    return decisions;
+  }
+
+  async function applyDirectionRefresh(
+    creatorId: string,
+    input: ApplyDirectionRefreshInput,
+  ): Promise<DirectionRefreshResult> {
+    const profile = await requireProfile(creatorId);
+    if (input === null || typeof input !== "object" || Array.isArray(input)) {
+      throw new ValidationError("Content Direction Refresh input is invalid.");
+    }
+    const answers = normalizeAnswers(input.answers, profile.answers);
+    assertRefreshAnswersComplete(answers);
+    const proposedDirections = validateContentDirectionDrafts(
+      input.proposedDirections,
+    );
+    const activeDirections = await repo.listContentDirections(creatorId, {
+      status: "active",
+    });
+    const activeDecisions = parseActiveDecisions(
+      input.activeDecisions,
+      activeDirections,
+    );
+    const proposedDecisions = parseProposedDecisions(
+      input.proposedDecisions,
+      proposedDirections.length,
+    );
+
+    const keptActive = activeDirections.filter(
+      (direction) => activeDecisions.get(direction.id) === "keep",
+    );
+    const replacedActive = activeDirections.filter(
+      (direction) => activeDecisions.get(direction.id) === "replace",
+    );
+    const keptProposed = proposedDirections.filter(
+      (_direction, index) => proposedDecisions.get(index) === "keep",
+    );
+    const activeCount = keptActive.length + keptProposed.length;
+    if (
+      activeCount < MIN_CONTENT_DIRECTIONS ||
+      activeCount > MAX_CONTENT_DIRECTIONS
+    ) {
+      throw new ValidationError(
+        `Keep between ${MIN_CONTENT_DIRECTIONS} and ${MAX_CONTENT_DIRECTIONS} active Content Directions.`,
+      );
+    }
+
+    const now = nowIso();
+    const newDirections: ContentDirection[] = keptProposed.map((draft) => ({
+      id: ids(),
+      creatorId,
+      name: draft.name,
+      description: draft.description,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+      retiredAt: null,
+    }));
+    const updatedProfile: CreatorProfile = {
+      ...profile,
+      answers,
+      updatedAt: now,
+    };
+
+    const inserted: ContentDirection[] = [];
+    const retiredOriginals: ContentDirection[] = [];
+    try {
+      for (const direction of newDirections) {
+        inserted.push(await repo.insertContentDirection(direction));
+      }
+      for (const direction of replacedActive) {
+        await repo.retireContentDirection(creatorId, direction.id, now);
+        retiredOriginals.push(direction);
+      }
+      await repo.updateProfile(updatedProfile);
+    } catch (error) {
+      for (const original of [...retiredOriginals].reverse()) {
+        try {
+          await repo.updateContentDirection(original);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      for (const direction of [...inserted].reverse()) {
+        try {
+          await repo.deleteContentDirection(creatorId, direction.id);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      throw error;
+    }
+
+    const [activeAfter, retiredAfter] = await Promise.all([
+      repo.listContentDirections(creatorId, { status: "active" }),
+      repo.listContentDirections(creatorId, { status: "retired" }),
+    ]);
+    return {
+      profile: updatedProfile,
+      answers,
+      language: updatedProfile.language,
+      matchedLanguage: detectDominantLanguage(answers),
+      writingLanguage: effectiveLanguage(
+        updatedProfile.language,
+        answers,
+      ),
+      activeDirections: activeAfter,
+      retiredDirections: retiredAfter,
+    };
   }
 
   async function assertCanGenerateDeck(
@@ -2643,6 +2990,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     suggestWeeklyQuota,
     approveDirections,
     getActiveDirections,
+    getDirectionRefreshState,
+    proposeDirectionRefresh,
+    applyDirectionRefresh,
     assertCanGenerateDeck,
     getTodayState,
     getDeckState: getTodayState,

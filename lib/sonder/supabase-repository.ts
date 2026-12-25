@@ -265,6 +265,21 @@ export class SupabaseRepository implements SonderRepository {
     return contentDirectionFromRow(data);
   }
 
+  async deleteContentDirection(
+    creatorId: string,
+    directionId: string,
+  ): Promise<void> {
+    const { data, error } = await this.client
+      .from("content_directions")
+      .delete()
+      .eq("id", directionId)
+      .eq("creator_id", creatorId)
+      .select("id")
+      .maybeSingle<{ id: string }>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Content Direction not found.");
+  }
+
   async getDeckForLocalDay(
     creatorId: string,
     localDay: string,

@@ -5,10 +5,34 @@ import { MemoryRepository } from "./memory-repository";
 type LocalRuntimeGlobal = typeof globalThis & {
   __sonderLocalRepository?: MemoryRepository;
   __sonderLocalService?: SonderService;
+  __sonderLocalNowOverride?: string;
 };
 
 function getGlobal(): LocalRuntimeGlobal {
   return globalThis as LocalRuntimeGlobal;
+}
+
+export function getLocalNow(): Date {
+  const override = getGlobal().__sonderLocalNowOverride;
+  if (override) {
+    const parsed = new Date(override);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date();
+}
+
+export function setLocalNow(value: string | null): Date {
+  const store = getGlobal();
+  if (value === null) {
+    delete store.__sonderLocalNowOverride;
+    return getLocalNow();
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error("Invalid local clock timestamp.");
+  }
+  store.__sonderLocalNowOverride = parsed.toISOString();
+  return parsed;
 }
 
 /**
@@ -29,6 +53,7 @@ export function getLocalService(): SonderService {
     globalStore.__sonderLocalService = createSonderService({
       repo: getLocalRepository(),
       provider: createContentProvider({ localMode: true }),
+      clock: () => getLocalNow(),
     });
   }
   return globalStore.__sonderLocalService;
@@ -38,4 +63,5 @@ export function resetLocalRuntime(): void {
   const globalStore = getGlobal();
   delete globalStore.__sonderLocalService;
   delete globalStore.__sonderLocalRepository;
+  delete globalStore.__sonderLocalNowOverride;
 }

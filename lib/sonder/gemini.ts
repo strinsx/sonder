@@ -304,6 +304,33 @@ export function buildDeckPrompt(input: GenerateDeckInput): string {
   ].join("\n");
 }
 
+function formatAnswers(answers: DirectionProposalInput["answers"]): string {
+  return [
+    ...ONBOARDING_QUESTIONS.map((question, index) => {
+      const key = `q${index + 1}` as "q1" | "q2" | "q3" | "q4";
+      return `${index + 1}. ${question.prompt}\n${answers[key] || "(not answered)"}`;
+    }),
+    `Question 5: ${Q5_PROMPT}`,
+    `Selected platforms: ${
+      selectedPlatformLabel(answers)
+    }`,
+    `Primary goal: ${
+      answers.goal ? `${GOAL_LABELS[answers.goal]} (${answers.goal})` : "(not specified)"
+    }`,
+    `Additional notes: ${answers.notes || "(none)"}`,
+  ].join("\n\n");
+}
+
+function selectedPlatformLabel(
+  answers: DirectionProposalInput["answers"],
+): string {
+  const platforms = [
+    ...answers.platforms,
+    ...(answers.otherPlatform.trim() ? [answers.otherPlatform.trim()] : []),
+  ];
+  return platforms.length > 0 ? [...new Set(platforms)].join(", ") : "(not specified)";
+}
+
 export function buildDirectionPrompt(input: DirectionProposalInput): string {
   const questionLines = ONBOARDING_QUESTIONS.map((question, index) => {
     const answerKey = `q${index + 1}` as "q1" | "q2" | "q3" | "q4";
@@ -317,11 +344,26 @@ export function buildDirectionPrompt(input: DirectionProposalInput): string {
     ? `${GOAL_LABELS[input.goal]} (${input.goal})`
     : "(not specified)";
 
-  return [
-    "You are Sonder's content strategist. Propose a focused set of Content Directions for one Creator.",
+  const isRefresh = input.mode === "refresh";
+  const directionLines = (directions: { name: string; description: string }[]) =>
+    directions.length > 0
+      ? directions
+          .map((direction) => `- ${direction.name}: ${direction.description}`)
+          .join("\n")
+      : "(none)";
+
+  const prompt = [
+    isRefresh
+      ? "You are Sonder's content strategist. Propose a fresh, refreshed set of Content Directions for one Creator."
+      : "You are Sonder's content strategist. Propose a focused set of Content Directions for one Creator.",
     `Write every Content Direction name and description in ${input.language}. Do not use another language.`,
     `Return ${MIN_CONTENT_DIRECTIONS} to ${MAX_CONTENT_DIRECTIONS} Content Directions. Each must have a short, specific name and a one-sentence description of the themes, angle, and audience it covers.`,
     "The directions should be distinct thematic lanes that can each support many daily content ideas, not individual post ideas.",
+    ...(isRefresh
+      ? [
+          "The Creator is refreshing their Content Directions. Propose a fresh set that reflects the updated answers while staying distinct from the current active directions and old retired directions. They will keep or replace each direction individually.",
+        ]
+      : []),
     "",
     "Onboarding Questions:",
     questionLines,
@@ -330,9 +372,27 @@ export function buildDirectionPrompt(input: DirectionProposalInput): string {
     `Selected platforms: ${platformList}`,
     `Primary goal: ${goalLabel}`,
     `Additional notes: ${input.answers.notes || "(none)"}`,
+  ];
+
+  if (isRefresh) {
+    prompt.push(
+      "",
+      "Previous answers:",
+      formatAnswers(input.currentAnswers ?? input.answers),
+      "",
+      "Current active Content Directions:",
+      directionLines(input.activeDirections ?? []),
+      "",
+      "Retired Content Directions:",
+      directionLines(input.retiredDirections ?? []),
+    );
+  }
+
+  prompt.push(
     "",
     'Respond with JSON only in the shape {"directions":[{"name":"...","description":"..."}]}.',
-  ].join("\n");
+  );
+  return prompt.join("\n");
 }
 
 export class GeminiContentProvider implements ContentProvider {
