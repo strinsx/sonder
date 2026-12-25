@@ -57,6 +57,7 @@ export async function reportTimezoneAction(
     const profile = await service.reportTimezone(user.id, timezone);
     revalidatePath("/today");
     revalidatePath("/journal");
+    revalidatePath("/analytics");
     return {
       ok: true,
       data: { timezone: profile.timezone ?? "UTC" },

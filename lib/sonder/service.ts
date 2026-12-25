@@ -26,6 +26,7 @@ import {
   isValidTimeZone,
   localDayString,
   localDaysBetween,
+  mondayOfWeek,
   nextLocalMidnight,
 } from "./time";
 import {
@@ -173,6 +174,62 @@ export type JournalRow = {
   resolvedAt: string | null;
   commitment: Commitment | null;
   rejections: JournalRejection[];
+};
+
+export type AnalyticsOptions = {
+  timezone?: string;
+  now?: Date;
+};
+
+export type AnalyticsComparison = "not_set" | "below" | "at" | "above";
+
+/**
+ * Current Monday-Sunday local week, with Published outcomes compared against
+ * the Creator's live Weekly Quota. `weeklyQuota` is read from the profile on
+ * every call, so Settings edits apply immediately.
+ */
+export type AnalyticsCurrentWeek = {
+  weekStart: string;
+  weekEnd: string;
+  publishedCount: number;
+  weeklyQuota: number | null;
+  remaining: number | null;
+  overTarget: number;
+  comparison: AnalyticsComparison;
+};
+
+/**
+ * A completed Monday-Sunday local week since onboarding, newest first.
+ * Weeks with zero Published outcomes are included. The week containing
+ * onboarding only counts days from onboarding onward.
+ */
+export type AnalyticsPastWeek = {
+  weekStart: string;
+  weekEnd: string;
+  publishedCount: number;
+  includesOnboarding: boolean;
+};
+
+/**
+ * All-time Published count grouped by the Content Direction name snapshotted
+ * on the locked Commitment. Historical names are preserved after renames or
+ * Content Direction Refresh; active directions not yet published appear with
+ * zero. Ordered by Published count descending, then active, then name.
+ */
+export type AnalyticsDirectionCount = {
+  directionName: string;
+  publishedCount: number;
+  active: boolean;
+};
+
+export type AnalyticsData = {
+  timezone: string;
+  today: string;
+  now: string;
+  onboardedLocalDay: string | null;
+  currentWeek: AnalyticsCurrentWeek;
+  pastWeeks: AnalyticsPastWeek[];
+  byDirection: AnalyticsDirectionCount[];
 };
 
 export type Journal = {
@@ -411,6 +468,50 @@ function todayAvailability(
     ...skipAvailability(commitment, dayOutcome, now),
     ...rejectAvailability(commitment, dayOutcome, now, cards),
   };
+}
+
+function analyticsCurrentWeek(
+  weekStart: string,
+  weekEnd: string,
+  publishedCount: number,
+  weeklyQuota: number | null,
+): AnalyticsCurrentWeek {
+  if (weeklyQuota === null) {
+    return {
+      weekStart,
+      weekEnd,
+      publishedCount,
+      weeklyQuota: null,
+      remaining: null,
+      overTarget: 0,
+      comparison: "not_set",
+    };
+  }
+  return {
+    weekStart,
+    weekEnd,
+    publishedCount,
+    weeklyQuota,
+    remaining: Math.max(weeklyQuota - publishedCount, 0),
+    overTarget: Math.max(publishedCount - weeklyQuota, 0),
+    comparison:
+      publishedCount < weeklyQuota
+        ? "below"
+        : publishedCount === weeklyQuota
+          ? "at"
+          : "above",
+  };
+}
+
+function sortAnalyticsDirections(
+  rows: AnalyticsDirectionCount[],
+): AnalyticsDirectionCount[] {
+  return [...rows].sort(
+    (a, b) =>
+      b.publishedCount - a.publishedCount ||
+      Number(b.active) - Number(a.active) ||
+      a.directionName.localeCompare(b.directionName),
+  );
 }
 
 export function createSonderService(deps: SonderServiceDeps) {
@@ -2341,6 +2442,184 @@ export function createSonderService(deps: SonderServiceDeps) {
     };
   }
 
+  async function getAnalytics(
+    creatorId: string,
+    options: AnalyticsOptions = {},
+  ): Promise<AnalyticsData> {
+    const profile = await requireProfile(creatorId);
+    const timezone = resolveTimezone(profile, options);
+    const now = options.now ?? clock();
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+      throw new ValidationError("Analytics time must be a valid Date.");
+    }
+
+    const storedTimezone =
+      profile.timezone && isValidTimeZone(profile.timezone)
+        ? profile.timezone
+        : "UTC";
+    const onboardedAtMs =
+      profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
+    const startDay =
+      profile.onboardedLocalDay ??
+      (Number.isFinite(onboardedAtMs)
+        ? localDayString(new Date(onboardedAtMs), storedTimezone)
+        : null);
+    const today = localDayString(now, timezone);
+    const week = isoWeekRange(today);
+    const weeklyQuota = profile.weeklyQuota;
+    const activeDirections = await repo.listContentDirections(creatorId, {
+      status: "active",
+    });
+
+    if (!startDay) {
+      return {
+        timezone,
+        today,
+        now: now.toISOString(),
+        onboardedLocalDay: null,
+        currentWeek: analyticsCurrentWeek(
+          week.start,
+          week.end,
+          0,
+          weeklyQuota,
+        ),
+        pastWeeks: [],
+        byDirection: sortAnalyticsDirections(
+          activeDirections.map((direction) => ({
+            directionName: direction.name,
+            publishedCount: 0,
+            active: true,
+          })),
+        ),
+      };
+    }
+
+    // Catch up finalized past days for this Creator before aggregating, just
+    // like the Journal, without closing today's still-open Local Day.
+    await finalizeProfileMissedDays(profile, now, timezone);
+
+    const [outcomes, commitments] = await Promise.all([
+      repo.listDayOutcomes(creatorId, {
+        fromLocalDay: startDay,
+        toLocalDay: today,
+      }),
+      repo.listCommitments(creatorId, {
+        fromLocalDay: startDay,
+        toLocalDay: today,
+      }),
+    ]);
+    const publishedOutcomes = outcomes.filter(
+      (outcome) =>
+        outcome.outcome === "published" &&
+        outcome.localDay >= startDay &&
+        outcome.localDay <= today,
+    );
+    const publishedDays = new Set(
+      publishedOutcomes.map((outcome) => outcome.localDay),
+    );
+    const countPublished = (fromDay: string, toDay: string) => {
+      let count = 0;
+      for (const day of publishedDays) {
+        if (day >= fromDay && day <= toDay) count += 1;
+      }
+      return count;
+    };
+
+    const firstWeekStart = mondayOfWeek(startDay);
+    const pastWeekStarts: string[] = [];
+    for (
+      let weekStart = firstWeekStart;
+      weekStart < week.start;
+      weekStart = addLocalDays(weekStart, 7)
+    ) {
+      pastWeekStarts.push(weekStart);
+    }
+    const pastWeeks: AnalyticsPastWeek[] = pastWeekStarts
+      .reverse()
+      .map((weekStart) => {
+        const weekEnd = addLocalDays(weekStart, 6);
+        return {
+          weekStart,
+          weekEnd,
+          publishedCount: countPublished(weekStart, weekEnd),
+          includesOnboarding: startDay >= weekStart && startDay <= weekEnd,
+        };
+      });
+
+    const commitmentById = new Map(
+      commitments.map((commitment) => [commitment.id, commitment]),
+    );
+    const commitmentByDay = new Map(
+      commitments.map((commitment) => [commitment.localDay, commitment]),
+    );
+    const directionCounts = new Map<string, number>();
+    const publishedDirectionIds = new Set<string>();
+    for (const outcome of publishedOutcomes) {
+      const commitment =
+        (outcome.commitmentId
+          ? commitmentById.get(outcome.commitmentId)
+          : undefined) ?? commitmentByDay.get(outcome.localDay);
+      if (!commitment) continue;
+      const directionName = (
+        commitment.directionSnapshot.name ||
+        commitment.ideaSnapshot.directionName ||
+        ""
+      ).trim();
+      if (!directionName) continue;
+      directionCounts.set(
+        directionName,
+        (directionCounts.get(directionName) ?? 0) + 1,
+      );
+      const directionId =
+        commitment.directionSnapshot.id || commitment.directionId;
+      if (directionId) publishedDirectionIds.add(directionId);
+    }
+
+    const activeNames = new Set(
+      activeDirections.map((direction) => direction.name),
+    );
+    const directionRows = new Map<string, AnalyticsDirectionCount>();
+    for (const direction of activeDirections) {
+      const publishedCount = directionCounts.get(direction.name);
+      if (publishedCount !== undefined) {
+        directionRows.set(direction.name, {
+          directionName: direction.name,
+          publishedCount,
+          active: true,
+        });
+      } else if (!publishedDirectionIds.has(direction.id)) {
+        directionRows.set(direction.name, {
+          directionName: direction.name,
+          publishedCount: 0,
+          active: true,
+        });
+      }
+    }
+    for (const [directionName, publishedCount] of directionCounts) {
+      if (directionRows.has(directionName)) continue;
+      directionRows.set(directionName, {
+        directionName,
+        publishedCount,
+        active: activeNames.has(directionName),
+      });
+    }
+
+    return {
+      timezone,
+      today,
+      now: now.toISOString(),
+      onboardedLocalDay: startDay,
+      currentWeek: analyticsCurrentWeek(
+        week.start,
+        week.end,
+        countPublished(week.start, week.end),
+        weeklyQuota,
+      ),
+      pastWeeks,
+      byDirection: sortAnalyticsDirections([...directionRows.values()]),
+    };
+  }
+
   async function runScheduledJobs(
     nowOverride?: Date,
   ): Promise<ScheduledJobsResult> {
@@ -2376,6 +2655,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     updateLastViewedIndex,
     finalizeMissedDays,
     getJournal,
+    getAnalytics,
     runScheduledJobs,
   };
 }

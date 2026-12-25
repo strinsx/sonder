@@ -100,6 +100,7 @@ export async function approveDirectionsAction(
 
     revalidatePath("/onboarding");
     revalidatePath("/settings");
+    revalidatePath("/analytics");
     return { ok: true, data: active };
   } catch (error) {
     if (error instanceof SonderError) {
@@ -168,6 +169,7 @@ export async function completeOnboardingAction(
     revalidatePath("/onboarding");
     revalidatePath("/today");
     revalidatePath("/settings");
+    revalidatePath("/analytics");
     return { ok: true, data: profile };
   } catch (error) {
     if (error instanceof SonderError) {
