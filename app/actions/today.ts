@@ -190,3 +190,108 @@ export async function lockIdeaAction(
     };
   }
 }
+
+export async function publishCommitmentAction(
+  commitmentId: unknown,
+  noteOrLink?: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    if (
+      typeof commitmentId !== "string" ||
+      commitmentId.trim().length === 0
+    ) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Commitment id is required to mark it Published.",
+      };
+    }
+    if (
+      noteOrLink !== undefined &&
+      noteOrLink !== null &&
+      typeof noteOrLink !== "string"
+    ) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A link or note must be text.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.publishCommitment(user.id, {
+      commitmentId,
+      noteOrLink:
+        typeof noteOrLink === "string" ? noteOrLink : undefined,
+    });
+    revalidatePath("/today");
+    revalidatePath("/journal");
+    revalidatePath("/analytics");
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("publishCommitmentAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not mark this Commitment Published right now. Nothing was changed — please try again.",
+    };
+  }
+}
+
+export async function skipDayAction(
+  timezone?: unknown,
+  commitmentId?: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    if (timezone !== undefined && typeof timezone !== "string") {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Timezone must be an IANA timezone identifier.",
+      };
+    }
+    if (
+      commitmentId !== undefined &&
+      commitmentId !== null &&
+      typeof commitmentId !== "string"
+    ) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Commitment id must be text when provided.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.skipDay(user.id, {
+      timezone: timezone === undefined ? undefined : timezone.trim(),
+      commitmentId:
+        typeof commitmentId === "string" ? commitmentId : undefined,
+    });
+    revalidatePath("/today");
+    revalidatePath("/journal");
+    revalidatePath("/analytics");
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("skipDayAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not Skip today right now. Nothing was changed — please try again.",
+    };
+  }
+}

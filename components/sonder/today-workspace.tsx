@@ -12,31 +12,46 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   Clock3,
   Lock,
   LockKeyhole,
   RefreshCw,
+  SkipForward,
   Sparkles,
   Sun,
   WifiOff,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import {
   getTodayStateAction,
   lockIdeaAction,
+  publishCommitmentAction,
   reportTimezoneAction,
+  skipDayAction,
   startDeckAction,
   updateLastViewedIndexAction,
 } from "@/app/actions/today";
 import { CommitmentCountdown } from "@/components/sonder/commitment-timer";
 import { CommitmentDialog } from "@/components/sonder/commitment-dialog";
+import {
+  CommitmentResolutionControls,
+  ResolutionErrorAlert,
+  type ResolutionFailure,
+} from "@/components/sonder/commitment-resolution-controls";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import type { TodayState } from "@/lib/sonder/service";
 import { formatLocalDate } from "@/lib/sonder/time";
-import type { Commitment, Deck, IdeaCard } from "@/lib/sonder/types";
+import type {
+  Commitment,
+  DayOutcome,
+  Deck,
+  IdeaCard,
+} from "@/lib/sonder/types";
 
 type Failure = {
   message: string;
@@ -260,6 +275,45 @@ function TodayCommitmentIndicator({
         >
           View
         </Button>
+      </div>
+    </section>
+  );
+}
+
+function DayOutcomeBanner({ outcome }: { outcome: DayOutcome }) {
+  const published = outcome.outcome === "published";
+  const skipped = outcome.outcome === "skipped";
+  const label = published ? "Published" : skipped ? "Skipped" : "Missed";
+  const description = published
+    ? "Today is resolved as Published and counts toward your Weekly Quota. Keep browsing today's Deck — Locking is disabled until tomorrow."
+    : skipped
+      ? "Today is closed as Skipped. Keep browsing today's Deck — Locking is disabled until tomorrow."
+      : "Today closed as Missed. Keep browsing today's Deck — Locking is disabled until tomorrow.";
+
+  return (
+    <section
+      data-testid="today-day-outcome"
+      data-outcome={outcome.outcome}
+      aria-label={`Today's Day Outcome: ${label}`}
+      className="mt-4 flex items-start gap-3 rounded-2xl border border-primary/25 bg-card px-4 py-3"
+    >
+      <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
+        {published ? (
+          <CheckCircle2 aria-hidden="true" className="size-4" />
+        ) : (
+          <SkipForward aria-hidden="true" className="size-4" />
+        )}
+      </span>
+      <div className="min-w-0">
+        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+          Today&apos;s Day Outcome
+        </p>
+        <p className="mt-0.5 text-sm font-semibold text-foreground">
+          {label}
+        </p>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+          {description}
+        </p>
       </div>
     </section>
   );
@@ -1081,6 +1135,13 @@ export function TodayWorkspace({
   const [failure, setFailure] = useState<Failure | null>(null);
   const [syncingTimezone, setSyncingTimezone] = useState(false);
   const [commitmentDialogOpen, setCommitmentDialogOpen] = useState(false);
+  const [resolving, setResolving] = useState<
+    "published" | "skipped" | null
+  >(null);
+  const [resolutionError, setResolutionError] = useState<{
+    scope: "dialog" | "deck";
+    failure: ResolutionFailure;
+  } | null>(null);
 
   useEffect(() => {
     const timezone = browserTimezone();
@@ -1136,11 +1197,112 @@ export function TodayWorkspace({
     (nextState: TodayState) => {
       setToday(nextState);
       setFailure(null);
+      setResolutionError(null);
       setCommitmentDialogOpen(true);
       router.refresh();
     },
     [router],
   );
+
+  async function handlePublish(noteOrLink: string) {
+    const commitment = today.commitment;
+    if (!commitment || commitment.status !== "active" || resolving) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setResolutionError({
+        scope: "dialog",
+        failure: {
+          code: "OFFLINE",
+          message:
+            "You're offline. Reconnect to mark this Commitment Published — nothing was changed.",
+        },
+      });
+      return;
+    }
+
+    setResolving("published");
+    setResolutionError(null);
+    try {
+      const result = await publishCommitmentAction(
+        commitment.id,
+        noteOrLink,
+      );
+      if (!result.ok) {
+        setResolutionError({
+          scope: "dialog",
+          failure: { code: result.code, message: result.error },
+        });
+        return;
+      }
+      setToday(result.data);
+      setFailure(null);
+      setCommitmentDialogOpen(false);
+      setResolutionError(null);
+      toast.success("Published", {
+        description:
+          "Today's Commitment is marked Published and counts toward your Weekly Quota. You can keep browsing today's Deck.",
+      });
+      router.refresh();
+    } catch {
+      setResolutionError({
+        scope: "dialog",
+        failure: {
+          code: "OFFLINE",
+          message:
+            "We couldn't reach Sonder. You appear to be offline — nothing was changed. Please try again.",
+        },
+      });
+    } finally {
+      setResolving(null);
+    }
+  }
+
+  async function handleSkip(scope: "dialog" | "deck", commitmentId?: string) {
+    if (resolving) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setResolutionError({
+        scope,
+        failure: {
+          code: "OFFLINE",
+          message:
+            "You're offline. Reconnect to Skip today — nothing was changed.",
+        },
+      });
+      return;
+    }
+
+    setResolving("skipped");
+    setResolutionError(null);
+    try {
+      const result = await skipDayAction(browserTimezone(), commitmentId);
+      if (!result.ok) {
+        setResolutionError({
+          scope,
+          failure: { code: result.code, message: result.error },
+        });
+        return;
+      }
+      setToday(result.data);
+      setFailure(null);
+      setCommitmentDialogOpen(false);
+      setResolutionError(null);
+      toast.success("Day skipped", {
+        description:
+          "Today is closed as Skipped and any running timer is stopped. You can keep browsing today's Deck.",
+      });
+      router.refresh();
+    } catch {
+      setResolutionError({
+        scope,
+        failure: {
+          code: "OFFLINE",
+          message:
+            "We couldn't reach Sonder. You appear to be offline — nothing was changed. Please try again.",
+        },
+      });
+    } finally {
+      setResolving(null);
+    }
+  }
 
   const formattedDate = formatLocalDate(today.localDay);
   const hasDeck =
@@ -1169,19 +1331,53 @@ export function TodayWorkspace({
               : "One idea, ready for today. Start your Deck and browse today's Content Ideas."}
           </p>
         </div>
-        {hasDeck ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-            <Sparkles aria-hidden="true" className="size-3.5 text-primary" />
-            {today.cards.length} ideas
-          </span>
-        ) : null}
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {hasDeck ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <Sparkles aria-hidden="true" className="size-3.5 text-primary" />
+              {today.cards.length} ideas
+            </span>
+          ) : null}
+          {today.canSkip ? (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="today-skip"
+              aria-label="Skip today"
+              aria-busy={resolving === "skipped" || undefined}
+              disabled={resolving !== null}
+              onClick={() => void handleSkip("deck")}
+              className="h-9 rounded-full border-border bg-card px-4 text-xs font-medium"
+            >
+              {resolving === "skipped" ? (
+                <Spinner aria-hidden="true" className="size-3.5" />
+              ) : (
+                <SkipForward aria-hidden="true" className="size-3.5" />
+              )}
+              Skip today
+            </Button>
+          ) : null}
+        </div>
       </header>
+
+      {resolutionError?.scope === "deck" ? (
+        <div className="mt-4">
+          <ResolutionErrorAlert failure={resolutionError.failure} />
+        </div>
+      ) : null}
 
       {today.commitment ? (
         <TodayCommitmentIndicator
           commitment={today.commitment}
-          onOpen={() => setCommitmentDialogOpen(true)}
+          onOpen={() => {
+            setResolutionError(null);
+            setCommitmentDialogOpen(true);
+          }}
         />
+      ) : null}
+
+      {today.dayOutcome ? (
+        <DayOutcomeBanner outcome={today.dayOutcome} />
       ) : null}
 
       {starting || syncingTimezone ? <LoadingDeck /> : null}
@@ -1212,7 +1408,30 @@ export function TodayWorkspace({
       <CommitmentDialog
         commitment={today.commitment}
         open={commitmentDialogOpen && today.commitment !== null}
-        onOpenChange={setCommitmentDialogOpen}
+        onOpenChange={(open) => {
+          setCommitmentDialogOpen(open);
+          if (!open) {
+            setResolutionError((current) =>
+              current?.scope === "dialog" ? null : current,
+            );
+          }
+        }}
+        resolutionControls={
+          today.commitment && today.commitment.status === "active" ? (
+            <CommitmentResolutionControls
+              key={today.commitment.id}
+              commitment={today.commitment}
+              pending={resolving}
+              error={
+                resolutionError?.scope === "dialog"
+                  ? resolutionError.failure
+                  : null
+              }
+              onPublish={handlePublish}
+              onSkip={() => handleSkip("dialog", today.commitment!.id)}
+            />
+          ) : null
+        }
       />
     </div>
   );

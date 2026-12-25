@@ -17,6 +17,11 @@ export type ListCommitmentsOptions = {
   status?: CommitmentStatus;
 };
 
+export type ListDayOutcomesOptions = {
+  fromLocalDay?: string;
+  toLocalDay?: string;
+};
+
 /**
  * Persistence boundary for Sonder. Later tickets extend this interface with the
  * remaining domain collections (Decks, Commitments, Journal, push).
@@ -85,4 +90,10 @@ export interface SonderRepository {
     creatorId: string,
     localDay: string,
   ): Promise<DayOutcome | null>;
+  listDayOutcomes(
+    creatorId: string,
+    options?: ListDayOutcomesOptions,
+  ): Promise<DayOutcome[]>;
+  insertDayOutcome(outcome: DayOutcome): Promise<DayOutcome>;
+  upsertDayOutcome(outcome: DayOutcome): Promise<DayOutcome>;
 }

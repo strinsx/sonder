@@ -1,5 +1,6 @@
 import {
   ConflictError,
+  DayFinalizedError,
   GenerationError,
   NotFoundError,
   QuotaExhaustedError,
@@ -94,6 +95,8 @@ export type TodayState = {
   dayOutcome: DayOutcome | null;
   canLock: boolean;
   lockDisabledReason: string | null;
+  canSkip: boolean;
+  skipDisabledReason: string | null;
   directions: ContentDirection[];
   profile: CreatorProfile;
 };
@@ -102,6 +105,16 @@ export type LockIdeaInput = {
   deckId: string;
   cardId: string;
   timezone?: string;
+};
+
+export type PublishCommitmentInput = {
+  commitmentId: string;
+  noteOrLink?: string | null;
+};
+
+export type SkipDayInput = {
+  timezone?: string;
+  commitmentId?: string | null;
 };
 
 type NormalizedDeckCard = {
@@ -146,6 +159,52 @@ function lockAvailability(
   return { canLock: true, lockDisabledReason: null };
 }
 
+function skipAvailability(
+  commitment: Commitment | null,
+  dayOutcome: DayOutcome | null,
+  now: Date,
+): Pick<TodayState, "canSkip" | "skipDisabledReason"> {
+  if (dayOutcome) {
+    return {
+      canSkip: false,
+      skipDisabledReason:
+        "Today is already resolved. Skipping is available again tomorrow.",
+    };
+  }
+  if (commitment) {
+    if (commitment.status !== "active") {
+      return {
+        canSkip: false,
+        skipDisabledReason:
+          "Today's Commitment is closed. Skipping is available again tomorrow.",
+      };
+    }
+    const deadlineMs = Date.parse(commitment.deadlineAt);
+    if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+      return {
+        canSkip: false,
+        skipDisabledReason:
+          "Today's Deadline has passed. Skipping is available again tomorrow.",
+      };
+    }
+  }
+  return { canSkip: true, skipDisabledReason: null };
+}
+
+function todayAvailability(
+  commitment: Commitment | null,
+  dayOutcome: DayOutcome | null,
+  now: Date,
+): Pick<
+  TodayState,
+  "canLock" | "lockDisabledReason" | "canSkip" | "skipDisabledReason"
+> {
+  return {
+    ...lockAvailability(commitment, dayOutcome),
+    ...skipAvailability(commitment, dayOutcome, now),
+  };
+}
+
 export function createSonderService(deps: SonderServiceDeps) {
   const { repo } = deps;
   const provider = deps.provider ?? new DeterministicContentProvider();
@@ -168,6 +227,53 @@ export function createSonderService(deps: SonderServiceDeps) {
       }));
 
   const nowIso = () => clock().toISOString();
+
+  function normalizePublishNoteOrLink(value: unknown): string | null {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string") {
+      throw new ValidationError("A link or note must be text.");
+    }
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (trimmed.length > 4000) {
+      throw new ValidationError("A link or note is too long.");
+    }
+    return trimmed;
+  }
+
+  async function applyResolutionWithRollback(params: {
+    commitment: Commitment;
+    updatedCommitment: Commitment;
+    card: IdeaCard;
+    updatedCard: IdeaCard;
+    outcome: DayOutcome;
+  }): Promise<void> {
+    let commitmentUpdated = false;
+    let cardUpdated = false;
+    try {
+      await repo.updateCommitment(params.updatedCommitment);
+      commitmentUpdated = true;
+      await repo.updateIdeaCard(params.updatedCard);
+      cardUpdated = true;
+      await repo.insertDayOutcome(params.outcome);
+    } catch (error) {
+      if (cardUpdated) {
+        try {
+          await repo.updateIdeaCard(params.card);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      if (commitmentUpdated) {
+        try {
+          await repo.updateCommitment(params.commitment);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      throw error;
+    }
+  }
 
   async function withGenerationRetry<T>(
     operation: () => Promise<T>,
@@ -759,7 +865,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       cards,
       commitment,
       dayOutcome,
-      ...lockAvailability(commitment, dayOutcome),
+      ...todayAvailability(commitment, dayOutcome, now),
       directions,
       profile,
     };
@@ -840,7 +946,7 @@ export function createSonderService(deps: SonderServiceDeps) {
         cards,
         commitment,
         dayOutcome,
-        ...lockAvailability(commitment, dayOutcome),
+        ...todayAvailability(commitment, dayOutcome, now),
         directions,
         profile,
       };
@@ -924,7 +1030,7 @@ export function createSonderService(deps: SonderServiceDeps) {
             cards: racedCards,
             commitment,
             dayOutcome,
-            ...lockAvailability(commitment, dayOutcome),
+            ...todayAvailability(commitment, dayOutcome, now),
             directions,
             profile,
           };
@@ -945,7 +1051,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       cards,
       commitment,
       dayOutcome,
-      ...lockAvailability(commitment, dayOutcome),
+      ...todayAvailability(commitment, dayOutcome, now),
       directions,
       profile,
     };
@@ -1105,6 +1211,210 @@ export function createSonderService(deps: SonderServiceDeps) {
     return loadTodayState(profile, timezone, directions, now);
   }
 
+  async function publishCommitment(
+    creatorId: string,
+    input: PublishCommitmentInput,
+  ): Promise<TodayState> {
+    const profile = await requireProfile(creatorId);
+    const commitmentId =
+      typeof input?.commitmentId === "string"
+        ? input.commitmentId.trim()
+        : "";
+    if (!commitmentId) {
+      throw new ValidationError(
+        "A Commitment id is required to mark it Published.",
+      );
+    }
+    const noteOrLink = normalizePublishNoteOrLink(input?.noteOrLink);
+    const commitment = await repo.getCommitment(creatorId, commitmentId);
+    if (!commitment) {
+      throw new NotFoundError("Commitment not found.");
+    }
+    if (commitment.status !== "active") {
+      throw new DayFinalizedError(
+        "This Commitment is already resolved and cannot be changed.",
+      );
+    }
+
+    const now = clock();
+    const deadlineMs = Date.parse(commitment.deadlineAt);
+    if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+      throw new DayFinalizedError(
+        "This Local Day is already finalized. A Commitment cannot be marked Published after its Deadline.",
+      );
+    }
+
+    const existingOutcome = await repo.getDayOutcomeForLocalDay(
+      creatorId,
+      commitment.localDay,
+    );
+    if (existingOutcome) {
+      throw new DayFinalizedError(
+        "This Local Day is already resolved and cannot be changed.",
+      );
+    }
+
+    const cards = await repo.listIdeaCards(creatorId, commitment.deckId);
+    const activeCard = cards.find(
+      (card) => card.id === commitment.ideaCardId,
+    );
+    if (!activeCard) {
+      throw new NotFoundError("Content Idea not found.");
+    }
+
+    const resolvedAt = now.toISOString();
+    const updatedCommitment: Commitment = {
+      ...commitment,
+      status: "published",
+      resolvedAt,
+      publishNoteOrLink: noteOrLink,
+      updatedAt: resolvedAt,
+    };
+    const updatedCard: IdeaCard = {
+      ...activeCard,
+      state: "published",
+      updatedAt: resolvedAt,
+    };
+    const outcome: DayOutcome = {
+      id: ids(),
+      creatorId,
+      localDay: commitment.localDay,
+      outcome: "published",
+      outcomeAt: resolvedAt,
+      commitmentId: commitment.id,
+      createdAt: resolvedAt,
+    };
+
+    await applyResolutionWithRollback({
+      commitment,
+      updatedCommitment,
+      card: activeCard,
+      updatedCard,
+      outcome,
+    });
+
+    const timezone = resolveTimezone(profile);
+    const directions = await getActiveDirections(creatorId);
+    return loadTodayState(profile, timezone, directions, now);
+  }
+
+  async function skipDay(
+    creatorId: string,
+    input: SkipDayInput = {},
+  ): Promise<TodayState> {
+    const profile = await requireProfile(creatorId);
+    const timezone =
+      input?.timezone === undefined
+        ? resolveTimezone(profile)
+        : validateTimezone(input.timezone);
+    const now = clock();
+    const localDay = localDayString(now, timezone);
+
+    let commitment: Commitment | null = null;
+    if (input?.commitmentId !== undefined && input?.commitmentId !== null) {
+      const commitmentId =
+        typeof input.commitmentId === "string"
+          ? input.commitmentId.trim()
+          : "";
+      if (!commitmentId) {
+        throw new ValidationError(
+          "A Commitment id must be text when provided.",
+        );
+      }
+      commitment = await repo.getCommitment(creatorId, commitmentId);
+      if (!commitment) {
+        throw new NotFoundError("Commitment not found.");
+      }
+    } else {
+      commitment = await repo.getCommitmentForLocalDay(creatorId, localDay);
+    }
+
+    if (commitment) {
+      if (commitment.status !== "active") {
+        throw new DayFinalizedError(
+          "This Commitment is already resolved and cannot be changed.",
+        );
+      }
+      const deadlineMs = Date.parse(commitment.deadlineAt);
+      if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+        throw new DayFinalizedError(
+          "This Local Day is already finalized. A Commitment cannot be Skipped after its Deadline.",
+        );
+      }
+      const existingOutcome = await repo.getDayOutcomeForLocalDay(
+        creatorId,
+        commitment.localDay,
+      );
+      if (existingOutcome) {
+        throw new DayFinalizedError(
+          "This Local Day is already resolved and cannot be changed.",
+        );
+      }
+
+      const cards = await repo.listIdeaCards(creatorId, commitment.deckId);
+      const activeCard = cards.find(
+        (card) => card.id === commitment.ideaCardId,
+      );
+      if (!activeCard) {
+        throw new NotFoundError("Content Idea not found.");
+      }
+
+      const resolvedAt = now.toISOString();
+      const updatedCommitment: Commitment = {
+        ...commitment,
+        status: "skipped",
+        resolvedAt,
+        publishNoteOrLink: null,
+        updatedAt: resolvedAt,
+      };
+      const updatedCard: IdeaCard = {
+        ...activeCard,
+        state: "skipped",
+        updatedAt: resolvedAt,
+      };
+      const outcome: DayOutcome = {
+        id: ids(),
+        creatorId,
+        localDay: commitment.localDay,
+        outcome: "skipped",
+        outcomeAt: resolvedAt,
+        commitmentId: commitment.id,
+        createdAt: resolvedAt,
+      };
+
+      await applyResolutionWithRollback({
+        commitment,
+        updatedCommitment,
+        card: activeCard,
+        updatedCard,
+        outcome,
+      });
+    } else {
+      const existingOutcome = await repo.getDayOutcomeForLocalDay(
+        creatorId,
+        localDay,
+      );
+      if (existingOutcome) {
+        throw new DayFinalizedError(
+          "This Local Day is already resolved and cannot be changed.",
+        );
+      }
+      const resolvedAt = now.toISOString();
+      await repo.insertDayOutcome({
+        id: ids(),
+        creatorId,
+        localDay,
+        outcome: "skipped",
+        outcomeAt: resolvedAt,
+        commitmentId: null,
+        createdAt: resolvedAt,
+      });
+    }
+
+    const directions = await getActiveDirections(creatorId);
+    return loadTodayState(profile, timezone, directions, now);
+  }
+
   return {
     ensureProfile,
     getProfile,
@@ -1127,6 +1437,8 @@ export function createSonderService(deps: SonderServiceDeps) {
     getActiveCommitment,
     startDeck,
     lockIdea,
+    publishCommitment,
+    skipDay,
     updateLastViewedIndex,
   };
 }

@@ -4,6 +4,7 @@ import { ConflictError, NotFoundError } from "./errors";
 import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
+  ListDayOutcomesOptions,
   SonderRepository,
 } from "./repository";
 import {
@@ -517,6 +518,69 @@ export class SupabaseRepository implements SonderRepository {
     if (error) throw error;
     return data ? dayOutcomeFromRow(data) : null;
   }
+
+  async listDayOutcomes(
+    creatorId: string,
+    options: ListDayOutcomesOptions = {},
+  ): Promise<DayOutcome[]> {
+    let query = this.client
+      .from("day_outcomes")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.fromLocalDay !== undefined) {
+      query = query.gte("local_day", options.fromLocalDay);
+    }
+    if (options.toLocalDay !== undefined) {
+      query = query.lte("local_day", options.toLocalDay);
+    }
+    const { data, error } = await query
+      .order("local_day", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as DayOutcomeRow[]).map(dayOutcomeFromRow);
+  }
+
+  async insertDayOutcome(outcome: DayOutcome): Promise<DayOutcome> {
+    const { data, error } = await this.client
+      .from("day_outcomes")
+      .insert(dayOutcomeToRow(outcome))
+      .select("*")
+      .single<DayOutcomeRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Day Outcome already exists for this Creator and Local Day.",
+        );
+      }
+      throw error;
+    }
+    return dayOutcomeFromRow(data);
+  }
+
+  async upsertDayOutcome(outcome: DayOutcome): Promise<DayOutcome> {
+    const existing = await this.getDayOutcomeForLocalDay(
+      outcome.creatorId,
+      outcome.localDay,
+    );
+    if (!existing) {
+      return this.insertDayOutcome(outcome);
+    }
+    const { data, error } = await this.client
+      .from("day_outcomes")
+      .update({
+        outcome: outcome.outcome,
+        outcome_at: outcome.outcomeAt,
+        commitment_id: outcome.commitmentId,
+      })
+      .eq("id", existing.id)
+      .eq("creator_id", outcome.creatorId)
+      .select("*")
+      .maybeSingle<DayOutcomeRow>();
+    if (error) throw error;
+    if (!data) throw new NotFoundError("Day Outcome not found.");
+    return dayOutcomeFromRow(data);
+  }
 }
 
 function deckToRow(deck: Deck): DeckRow {
@@ -662,6 +726,18 @@ function commitmentFromRow(row: CommitmentRow): Commitment {
     threeHourReminderSentAt: row.three_hour_reminder_sent_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function dayOutcomeToRow(outcome: DayOutcome): DayOutcomeRow {
+  return {
+    id: outcome.id,
+    creator_id: outcome.creatorId,
+    local_day: outcome.localDay,
+    outcome: outcome.outcome,
+    outcome_at: outcome.outcomeAt,
+    commitment_id: outcome.commitmentId,
+    created_at: outcome.createdAt,
   };
 }
 

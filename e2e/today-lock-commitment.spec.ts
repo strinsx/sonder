@@ -1,5 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.beforeEach(async ({ request }) => {
+  const reset = await request.post("/api/local/reset");
+  expect(reset.ok()).toBe(true);
+});
+
+test.afterEach(async ({ request }) => {
+  const reset = await request.post("/api/local/reset");
+  expect(reset.ok()).toBe(true);
+});
+
 async function completeOnboardingIfNeeded(page: Page) {
   await page.goto("/sign-in");
   await page.getByRole("button", { name: "Continue with Google" }).click();
