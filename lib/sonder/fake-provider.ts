@@ -1,9 +1,11 @@
 import {
   buildDeterministicDeckCards,
+  buildDeterministicReplacementCard,
   suggestDeterministicWeeklyQuota,
   type ContentProvider,
   type DirectionProposalInput,
   type GenerateDeckInput,
+  type GenerateReplacementInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type {
@@ -33,6 +35,13 @@ export type FakeDeckProviderResponse =
       input: GenerateDeckInput,
     ) => GeneratedIdeaCard[] | Promise<GeneratedIdeaCard[]>);
 
+export type FakeReplacementProviderResponse =
+  | GeneratedIdeaCard
+  | Error
+  | ((
+      input: GenerateReplacementInput,
+    ) => GeneratedIdeaCard | Promise<GeneratedIdeaCard>);
+
 const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
   {
     name: "Behind the Work",
@@ -61,20 +70,24 @@ export class FakeContentProvider implements ContentProvider {
   readonly calls: DirectionProposalInput[] = [];
   readonly quotaCalls: WeeklyQuotaSuggestionInput[] = [];
   readonly deckCalls: GenerateDeckInput[] = [];
+  readonly replacementCalls: GenerateReplacementInput[] = [];
   private readonly responses: FakeProviderResponse[];
   private readonly quotaResponses: FakeQuotaProviderResponse[];
   private readonly deckResponses: FakeDeckProviderResponse[];
+  private readonly replacementResponses: FakeReplacementProviderResponse[];
 
   constructor(
     options: {
       responses?: FakeProviderResponse[];
       quotaResponses?: FakeQuotaProviderResponse[];
       deckResponses?: FakeDeckProviderResponse[];
+      replacementResponses?: FakeReplacementProviderResponse[];
     } = {},
   ) {
     this.responses = [...(options.responses ?? [])];
     this.quotaResponses = [...(options.quotaResponses ?? [])];
     this.deckResponses = [...(options.deckResponses ?? [])];
+    this.replacementResponses = [...(options.replacementResponses ?? [])];
   }
 
   async proposeDirections(
@@ -115,5 +128,20 @@ export class FakeContentProvider implements ContentProvider {
       return structuredClone(next);
     }
     return structuredClone(buildDeterministicDeckCards(input));
+  }
+
+  async generateReplacement(
+    input: GenerateReplacementInput,
+  ): Promise<GeneratedIdeaCard> {
+    this.replacementCalls.push(structuredClone(input));
+    const next = this.replacementResponses.shift();
+    if (next instanceof Error) throw next;
+    if (typeof next === "function") {
+      return structuredClone(await next(input));
+    }
+    if (next) {
+      return structuredClone(next);
+    }
+    return structuredClone(buildDeterministicReplacementCard(input));
   }
 }

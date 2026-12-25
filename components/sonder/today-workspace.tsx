@@ -28,6 +28,7 @@ import {
   getTodayStateAction,
   lockIdeaAction,
   publishCommitmentAction,
+  rejectIdeaAction,
   reportTimezoneAction,
   skipDayAction,
   startDeckAction,
@@ -1136,7 +1137,7 @@ export function TodayWorkspace({
   const [syncingTimezone, setSyncingTimezone] = useState(false);
   const [commitmentDialogOpen, setCommitmentDialogOpen] = useState(false);
   const [resolving, setResolving] = useState<
-    "published" | "skipped" | null
+    "published" | "skipped" | "rejected" | null
   >(null);
   const [resolutionError, setResolutionError] = useState<{
     scope: "dialog" | "deck";
@@ -1256,6 +1257,68 @@ export function TodayWorkspace({
     }
   }
 
+  async function handleReject() {
+    const commitment = today.commitment;
+    if (!commitment || commitment.status !== "active" || resolving) return;
+    if (!today.canReject) {
+      const message =
+        today.rejectDisabledReason ??
+        "Reject is unavailable for this Content Idea right now.";
+      setResolutionError({
+        scope: "dialog",
+        failure: { code: "REJECT_LIMIT_REACHED", message },
+      });
+      toast.error("Reject is unavailable", { description: message });
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      const message =
+        "You're offline. Reconnect to reject this Content Idea — nothing was changed and today's Deadline is untouched.";
+      setResolutionError({
+        scope: "dialog",
+        failure: { code: "OFFLINE", message },
+      });
+      toast.error("You're offline", { description: message });
+      return;
+    }
+
+    setResolving("rejected");
+    setResolutionError(null);
+    try {
+      const result = await rejectIdeaAction(commitment.id);
+      if (!result.ok) {
+        const failure = { code: result.code, message: result.error };
+        setResolutionError({ scope: "dialog", failure });
+        toast.error("Couldn't replace this Content Idea", {
+          description: result.error,
+        });
+        return;
+      }
+      setToday(result.data);
+      setFailure(null);
+      setResolutionError(null);
+      const replacement = result.data.commitment?.ideaSnapshot;
+      toast.success("Content Idea replaced", {
+        description: replacement
+          ? `Now locked: "${replacement.hook}" — ${replacement.directionName}. Today's Deadline is unchanged.`
+          : "A new Content Idea is locked. Today's Deadline is unchanged.",
+      });
+      router.refresh();
+    } catch {
+      const failure = {
+        code: "OFFLINE",
+        message:
+          "We couldn't reach Sonder. You appear to be offline — your current Content Idea is still locked and today's Deadline is untouched. Please try again.",
+      };
+      setResolutionError({ scope: "dialog", failure });
+      toast.error("Couldn't replace this Content Idea", {
+        description: failure.message,
+      });
+    } finally {
+      setResolving(null);
+    }
+  }
+
   async function handleSkip(scope: "dialog" | "deck", commitmentId?: string) {
     if (resolving) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -1316,6 +1379,10 @@ export function TodayWorkspace({
       data-commitment-status={today.commitment?.status ?? ""}
       data-day-outcome={today.dayOutcome?.outcome ?? ""}
       data-can-lock={today.canLock ? "true" : "false"}
+      data-can-reject={today.canReject ? "true" : "false"}
+      data-fresh-rejections-used={today.freshRejectionsUsed}
+      data-fresh-rejections-remaining={today.freshRejectionsRemaining}
+      data-rejection-count={today.rejectionEvents.length}
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1427,7 +1494,13 @@ export function TodayWorkspace({
                   ? resolutionError.failure
                   : null
               }
+              canReject={today.canReject}
+              rejectDisabledReason={today.rejectDisabledReason}
+              freshRejectionsUsed={today.freshRejectionsUsed}
+              freshRejectionsRemaining={today.freshRejectionsRemaining}
+              rejectionCount={today.rejectionEvents.length}
               onPublish={handlePublish}
+              onReject={handleReject}
               onSkip={() => handleSkip("dialog", today.commitment!.id)}
             />
           ) : null

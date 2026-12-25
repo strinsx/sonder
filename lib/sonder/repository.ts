@@ -7,10 +7,16 @@ import type {
   DayOutcome,
   Deck,
   IdeaCard,
+  RejectionEvent,
 } from "./types";
 
 export type ListContentDirectionsOptions = {
   status?: ContentDirectionStatus;
+};
+
+export type ListRejectionEventsOptions = {
+  commitmentId?: string;
+  localDay?: string;
 };
 
 export type ListCommitmentsOptions = {
@@ -59,7 +65,9 @@ export interface SonderRepository {
     lastViewedIndex: number,
   ): Promise<Deck>;
   listIdeaCards(creatorId: string, deckId: string): Promise<IdeaCard[]>;
+  insertIdeaCard(card: IdeaCard): Promise<IdeaCard>;
   updateIdeaCard(card: IdeaCard): Promise<IdeaCard>;
+  deleteIdeaCard(creatorId: string, cardId: string): Promise<void>;
   /**
    * Persists a Deck and all of its Content Ideas atomically. If any card
    * cannot be persisted, no partial Deck is left behind.
@@ -96,4 +104,10 @@ export interface SonderRepository {
   ): Promise<DayOutcome[]>;
   insertDayOutcome(outcome: DayOutcome): Promise<DayOutcome>;
   upsertDayOutcome(outcome: DayOutcome): Promise<DayOutcome>;
+
+  insertRejectionEvent(event: RejectionEvent): Promise<RejectionEvent>;
+  listRejectionEvents(
+    creatorId: string,
+    options?: ListRejectionEventsOptions,
+  ): Promise<RejectionEvent[]>;
 }

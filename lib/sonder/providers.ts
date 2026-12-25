@@ -63,6 +63,22 @@ export type GenerateDeckInput = {
   recentHistory?: RecentIdeaHistoryInput[];
 };
 
+export type GenerateReplacementInput = {
+  answers: OnboardingAnswers;
+  language: SupportedLanguage;
+  directions: DeckDirectionInput[];
+  direction: {
+    id: string;
+    name: string;
+    description: string;
+  };
+  platforms: string[];
+  goal: GoalId | "";
+  recentHistory?: RecentIdeaHistoryInput[];
+  /** Reserved for embedding dedupe hooks added in the next ticket. */
+  excludedHooks?: string[];
+};
+
 /**
  * Provider-agnostic content generation boundary. Direction proposals, Weekly
  * Quota suggestions, and Deck generation share the same seam.
@@ -75,6 +91,9 @@ export interface ContentProvider {
     input: WeeklyQuotaSuggestionInput,
   ): Promise<WeeklyQuotaSuggestion>;
   generateDeck(input: GenerateDeckInput): Promise<GeneratedIdeaCard[]>;
+  generateReplacement(
+    input: GenerateReplacementInput,
+  ): Promise<GeneratedIdeaCard>;
 }
 
 const QUOTA_BY_GOAL: Record<GoalId, number> = {
@@ -525,6 +544,60 @@ export function targetDirectionCounts(
  * Cards are balanced across Content Directions, interleaved round-robin, and
  * spread across the selected platforms with platform-supported formats.
  */
+/**
+ * Deterministic, localized fresh same-direction replacement card used by the
+ * local/e2e provider and fake provider defaults. Avoids hooks already present
+ * in the supplied recent history so repeated Rejections keep producing new ideas.
+ */
+export function buildDeterministicReplacementCard(
+  input: GenerateReplacementInput,
+): GeneratedIdeaCard {
+  const templates =
+    DETERMINISTIC_DECK_TEMPLATES[input.language] ??
+    DETERMINISTIC_DECK_TEMPLATES.English;
+  const platforms =
+    input.platforms.length > 0 ? input.platforms : ["Other"];
+  const history = input.recentHistory ?? [];
+  const usedHooks = new Set(
+    [
+      ...history.map((item) => item.hook),
+      ...(input.excludedHooks ?? []),
+    ].map((hook) => hook.trim().toLowerCase()),
+  );
+  const directionName = input.direction.name;
+
+  const renderedHooks = templates.hooks.map((template) =>
+    template.replaceAll("{direction}", directionName),
+  );
+  let hook = renderedHooks[history.length % renderedHooks.length];
+  for (let offset = 0; offset < renderedHooks.length; offset += 1) {
+    const candidate =
+      renderedHooks[(history.length + offset) % renderedHooks.length];
+    if (!usedHooks.has(candidate.trim().toLowerCase())) {
+      hook = candidate;
+      break;
+    }
+  }
+  if (usedHooks.has(hook.trim().toLowerCase())) {
+    hook = `${hook} (${history.length + 1})`;
+  }
+
+  const angle =
+    templates.angles[history.length % templates.angles.length];
+  const platform = platforms[history.length % platforms.length];
+  const allowed = formatsForPlatform(platform);
+  const format: ContentFormat = allowed[history.length % allowed.length];
+
+  return {
+    directionId: input.direction.id,
+    directionName,
+    hook,
+    angle,
+    format,
+    platform,
+  };
+}
+
 export function buildDeterministicDeckCards(
   input: GenerateDeckInput,
 ): GeneratedIdeaCard[] {
@@ -627,6 +700,15 @@ export class DeterministicContentProvider implements ContentProvider {
       await this.sleep(this.delayMs);
     }
     return buildDeterministicDeckCards(input);
+  }
+
+  async generateReplacement(
+    input: GenerateReplacementInput,
+  ): Promise<GeneratedIdeaCard> {
+    if (this.delayMs > 0) {
+      await this.sleep(this.delayMs);
+    }
+    return buildDeterministicReplacementCard(input);
   }
 }
 

@@ -5,6 +5,7 @@ import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
+  ListRejectionEventsOptions,
   SonderRepository,
 } from "./repository";
 import {
@@ -27,6 +28,7 @@ import type {
   IdeaSnapshot,
   LanguagePreference,
   OnboardingAnswers,
+  RejectionEvent,
 } from "./types";
 
 export type ProfileRow = {
@@ -109,6 +111,16 @@ export type DayOutcomeRow = {
   outcome: string;
   outcome_at: string;
   commitment_id: string | null;
+  created_at: string;
+};
+
+export type RejectionEventRow = {
+  id: string;
+  creator_id: string;
+  commitment_id: string;
+  rejected_card_id: string;
+  replacement_card_id: string;
+  rejected_idea_snapshot: unknown;
   created_at: string;
 };
 
@@ -309,6 +321,23 @@ export class SupabaseRepository implements SonderRepository {
     return ((data ?? []) as IdeaCardRow[]).map(ideaCardFromRow);
   }
 
+  async insertIdeaCard(card: IdeaCard): Promise<IdeaCard> {
+    const { data, error } = await this.client
+      .from("idea_cards")
+      .insert(ideaCardToRow(card))
+      .select("*")
+      .single<IdeaCardRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "Content Ideas must have unique ids and positions within a Deck.",
+        );
+      }
+      throw error;
+    }
+    return ideaCardFromRow(data);
+  }
+
   async updateIdeaCard(card: IdeaCard): Promise<IdeaCard> {
     const { data, error } = await this.client
       .from("idea_cards")
@@ -339,6 +368,15 @@ export class SupabaseRepository implements SonderRepository {
     }
     if (!data) throw new NotFoundError("Content Idea not found.");
     return ideaCardFromRow(data);
+  }
+
+  async deleteIdeaCard(creatorId: string, cardId: string): Promise<void> {
+    const { error } = await this.client
+      .from("idea_cards")
+      .delete()
+      .eq("id", cardId)
+      .eq("creator_id", creatorId);
+    if (error) throw error;
   }
 
   async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
@@ -581,6 +619,54 @@ export class SupabaseRepository implements SonderRepository {
     if (!data) throw new NotFoundError("Day Outcome not found.");
     return dayOutcomeFromRow(data);
   }
+
+  async insertRejectionEvent(
+    event: RejectionEvent,
+  ): Promise<RejectionEvent> {
+    const { data, error } = await this.client
+      .from("rejection_events")
+      .insert(rejectionEventToRow(event))
+      .select("*")
+      .single<RejectionEventRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError("A Rejection event with this id already exists.");
+      }
+      throw error;
+    }
+    return rejectionEventFromRow(data);
+  }
+
+  async listRejectionEvents(
+    creatorId: string,
+    options: ListRejectionEventsOptions = {},
+  ): Promise<RejectionEvent[]> {
+    if (options.localDay !== undefined) {
+      const { data, error } = await this.client
+        .from("rejection_events")
+        .select("*, commitments!inner(local_day)")
+        .eq("creator_id", creatorId)
+        .eq("commitments.local_day", options.localDay)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
+      if (error) throw error;
+      return (
+        (data ?? []) as unknown as RejectionEventRow[]
+      ).map(rejectionEventFromRow);
+    }
+    let query = this.client
+      .from("rejection_events")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.commitmentId !== undefined) {
+      query = query.eq("commitment_id", options.commitmentId);
+    }
+    const { data, error } = await query
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as RejectionEventRow[]).map(rejectionEventFromRow);
+  }
 }
 
 function deckToRow(deck: Deck): DeckRow {
@@ -749,6 +835,44 @@ function dayOutcomeFromRow(row: DayOutcomeRow): DayOutcome {
     outcome: row.outcome as DayOutcomeValue,
     outcomeAt: row.outcome_at,
     commitmentId: row.commitment_id,
+    createdAt: row.created_at,
+  };
+}
+
+function ideaSnapshotFromValue(value: unknown): IdeaSnapshot {
+  const idea = snapshotObject(value);
+  return {
+    directionName:
+      typeof idea.directionName === "string" ? idea.directionName : "",
+    hook: typeof idea.hook === "string" ? idea.hook : "",
+    angle: typeof idea.angle === "string" ? idea.angle : "",
+    format: (typeof idea.format === "string"
+      ? idea.format
+      : "Short video") as ContentFormat,
+    platform: typeof idea.platform === "string" ? idea.platform : "",
+  };
+}
+
+function rejectionEventToRow(event: RejectionEvent): RejectionEventRow {
+  return {
+    id: event.id,
+    creator_id: event.creatorId,
+    commitment_id: event.commitmentId,
+    rejected_card_id: event.rejectedCardId,
+    replacement_card_id: event.replacementCardId,
+    rejected_idea_snapshot: event.rejectedIdeaSnapshot,
+    created_at: event.createdAt,
+  };
+}
+
+function rejectionEventFromRow(row: RejectionEventRow): RejectionEvent {
+  return {
+    id: row.id,
+    creatorId: row.creator_id,
+    commitmentId: row.commitment_id,
+    rejectedCardId: row.rejected_card_id,
+    replacementCardId: row.replacement_card_id,
+    rejectedIdeaSnapshot: ideaSnapshotFromValue(row.rejected_idea_snapshot),
     createdAt: row.created_at,
   };
 }
