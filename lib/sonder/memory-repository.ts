@@ -2,6 +2,7 @@ import { ConflictError, NotFoundError } from "./errors";
 import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
+  ListDayOutcomesOptions,
   SonderRepository,
 } from "./repository";
 import type {
@@ -337,6 +338,68 @@ export class MemoryRepository implements SonderRepository {
       }
     }
     return null;
+  }
+
+  async listDayOutcomes(
+    creatorId: string,
+    options: ListDayOutcomesOptions = {},
+  ): Promise<DayOutcome[]> {
+    return [...this.dayOutcomes.values()]
+      .filter(
+        (outcome) =>
+          outcome.creatorId === creatorId &&
+          (options.fromLocalDay === undefined ||
+            outcome.localDay >= options.fromLocalDay) &&
+          (options.toLocalDay === undefined ||
+            outcome.localDay <= options.toLocalDay),
+      )
+      .sort(
+        (a, b) =>
+          a.localDay.localeCompare(b.localDay) ||
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(clone);
+  }
+
+  async insertDayOutcome(outcome: DayOutcome): Promise<DayOutcome> {
+    if (this.dayOutcomes.has(outcome.id)) {
+      throw new ConflictError("A Day Outcome with this id already exists.");
+    }
+    for (const existing of this.dayOutcomes.values()) {
+      if (
+        existing.creatorId === outcome.creatorId &&
+        existing.localDay === outcome.localDay
+      ) {
+        throw new ConflictError(
+          "A Day Outcome already exists for this Creator and Local Day.",
+        );
+      }
+    }
+    this.dayOutcomes.set(outcome.id, clone(outcome));
+    return clone(outcome);
+  }
+
+  async upsertDayOutcome(outcome: DayOutcome): Promise<DayOutcome> {
+    const existing = await this.getDayOutcomeForLocalDay(
+      outcome.creatorId,
+      outcome.localDay,
+    );
+    if (existing) {
+      const updated: DayOutcome = {
+        ...existing,
+        outcome: outcome.outcome,
+        outcomeAt: outcome.outcomeAt,
+        commitmentId: outcome.commitmentId,
+      };
+      this.dayOutcomes.set(existing.id, clone(updated));
+      return clone(updated);
+    }
+    if (this.dayOutcomes.has(outcome.id)) {
+      throw new ConflictError("A Day Outcome with this id already exists.");
+    }
+    this.dayOutcomes.set(outcome.id, clone(outcome));
+    return clone(outcome);
   }
 
   clear(): void {

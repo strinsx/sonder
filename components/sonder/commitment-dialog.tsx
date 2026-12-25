@@ -1,7 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Clock3, LockKeyhole } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock3,
+  LockKeyhole,
+  SkipForward,
+} from "lucide-react";
 
 import { CommitmentCountdown } from "@/components/sonder/commitment-timer";
 import { Button } from "@/components/ui/button";
@@ -32,12 +37,29 @@ export function CommitmentDialog({
 
   const idea = commitment.ideaSnapshot;
   const direction = commitment.directionSnapshot;
+  const active = commitment.status === "active";
+  const title =
+    commitment.status === "published"
+      ? "Commitment Published"
+      : commitment.status === "skipped"
+        ? "Day Skipped"
+        : commitment.status === "missed"
+          ? "Day Missed"
+          : "Content Idea Locked";
+  const description = active
+    ? "You committed to this Content Idea and Content Direction for today. The Deadline is fixed at local midnight — keep browsing your Deck while it runs."
+    : commitment.status === "published"
+      ? "Today's Commitment is closed as Published and counts toward your Weekly Quota. Keep browsing today's Deck — Locking is disabled until tomorrow."
+      : commitment.status === "skipped"
+        ? "Today is closed as Skipped. Keep browsing today's Deck — Locking is disabled until tomorrow."
+        : "This Local Day closed as Missed. Keep browsing today's Deck — Locking is disabled until tomorrow.";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="commitment-dialog"
-        className="gap-5 rounded-2xl border border-border bg-card p-6 text-foreground shadow-[0_30px_70px_-45px_rgba(43,36,55,0.6)] sm:max-w-lg"
+        data-commitment-status={commitment.status}
+        className="max-h-[92dvh] gap-5 overflow-y-auto rounded-2xl border border-border bg-card p-6 text-foreground shadow-[0_30px_70px_-45px_rgba(43,36,55,0.6)] sm:max-w-lg"
       >
         <DialogHeader className="gap-2 text-left">
           <p className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
@@ -45,12 +67,10 @@ export function CommitmentDialog({
             Today&apos;s Commitment
           </p>
           <DialogTitle className="font-serif text-2xl font-semibold tracking-tight text-foreground">
-            Content Idea Locked
+            {title}
           </DialogTitle>
           <DialogDescription className="text-sm leading-relaxed text-muted-foreground">
-            You committed to this Content Idea and Content Direction for today.
-            The Deadline is fixed at local midnight — keep browsing your Deck
-            while it runs.
+            {description}
           </DialogDescription>
         </DialogHeader>
 
@@ -95,26 +115,60 @@ export function CommitmentDialog({
           </div>
         </div>
 
-        <div
-          data-testid="commitment-dialog-timer"
-          className="flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/10 px-4 py-3"
-        >
-          <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-            <Clock3 aria-hidden="true" className="size-4 text-primary" />
-            Deadline in
-          </span>
-          <CommitmentCountdown
-            deadlineAt={commitment.deadlineAt}
-            testId="commitment-dialog-countdown"
-            className="text-lg font-semibold text-primary"
-          />
-        </div>
+        {commitment.publishNoteOrLink ? (
+          <div
+            data-testid="commitment-publish-note"
+            className="rounded-xl border border-border bg-background/70 px-4 py-3 text-sm text-foreground"
+          >
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+              Published link or note
+            </p>
+            <p className="mt-1 break-words leading-relaxed">
+              {commitment.publishNoteOrLink}
+            </p>
+          </div>
+        ) : null}
 
-        <DialogFooter className="gap-2 rounded-b-xl border-border bg-muted/40 p-4 sm:justify-between">
+        {active ? (
+          <div
+            data-testid="commitment-dialog-timer"
+            className="flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/10 px-4 py-3"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+              <Clock3 aria-hidden="true" className="size-4 text-primary" />
+              Deadline in
+            </span>
+            <CommitmentCountdown
+              deadlineAt={commitment.deadlineAt}
+              testId="commitment-dialog-countdown"
+              className="text-lg font-semibold text-primary"
+            />
+          </div>
+        ) : (
+          <div
+            data-testid="commitment-dialog-resolved"
+            data-outcome={commitment.status}
+            className="flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/10 px-4 py-3"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+              {commitment.status === "published" ? (
+                <CheckCircle2 aria-hidden="true" className="size-4 text-primary" />
+              ) : (
+                <SkipForward aria-hidden="true" className="size-4 text-primary" />
+              )}
+              Resolved for today
+            </span>
+            <span className="text-sm font-semibold capitalize text-primary">
+              {commitment.status}
+            </span>
+          </div>
+        )}
+
+        <DialogFooter className="gap-3 rounded-b-xl border-border bg-muted/40 p-4 sm:flex-col sm:items-stretch">
           {resolutionControls ? (
             <div
               data-testid="commitment-resolution-slot"
-              className="flex flex-wrap items-center gap-2"
+              className="flex w-full flex-wrap items-center gap-2"
             >
               {resolutionControls}
             </div>
@@ -124,7 +178,7 @@ export function CommitmentDialog({
               type="button"
               variant="outline"
               data-testid="commitment-dialog-dismiss"
-              className="h-10 rounded-xl px-4 text-sm font-medium"
+              className="h-10 self-end rounded-xl px-4 text-sm font-medium"
             >
               Keep browsing Deck
             </Button>
