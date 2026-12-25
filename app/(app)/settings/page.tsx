@@ -6,6 +6,7 @@ import { GoogleIcon } from "@/components/sonder/google-icon";
 import { PageIntro } from "@/components/sonder/page-intro";
 import { SettingsDirectionRefresh } from "@/components/sonder/settings-direction-refresh";
 import { SettingsLanguage } from "@/components/sonder/settings-language";
+import { SettingsPushReminders } from "@/components/sonder/settings-push-reminders";
 import { SettingsWeeklyQuota } from "@/components/sonder/settings-weekly-quota";
 import { SettingsSection } from "@/components/sonder/settings-section";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,12 @@ export default async function SettingsPage() {
   const refreshState = await service.getDirectionRefreshState(profile.id);
   const activeDirections = refreshState.activeDirections;
   const currentWeek = await service.getCurrentWeekQuota(profile.id);
+  const pushSubscriptions = await service.listPushSubscriptions(profile.id);
+  const publicVapidKey = (
+    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() ||
+    process.env.VAPID_PUBLIC_KEY?.trim() ||
+    ""
+  ).trim();
 
   return (
     <>
@@ -117,6 +124,30 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <SettingsSection
+        number="04"
+        kicker="Push Reminders"
+        title="Two quiet nudges for every Commitment."
+        description="Sonder can send a reminder when a Commitment starts and another about three hours before its Deadline. Turn them on per device; both stop once the Commitment resolves or the day finalizes."
+        value={
+          pushSubscriptions.length === 0
+            ? "Off"
+            : pushSubscriptions.length === 1
+              ? "On · 1 device"
+              : `On · ${pushSubscriptions.length} devices`
+        }
+      >
+        <SettingsPushReminders
+          initialSubscriptions={pushSubscriptions.map((subscription) => ({
+            id: subscription.id,
+            endpoint: subscription.endpoint,
+            createdAt: subscription.createdAt,
+          }))}
+          initialRemindersEnabled={profile.remindersEnabled}
+          vapidPublicKey={publicVapidKey}
+        />
+      </SettingsSection>
+
+      <SettingsSection
         number="05"
         kicker="Account"
         title="Signed in with Google."
@@ -154,8 +185,8 @@ export default async function SettingsPage() {
       </SettingsSection>
 
       <p className="mt-8 border-t border-border pt-5 text-xs leading-relaxed text-muted-foreground">
-        Reminders &amp; app controls will join this Settings ledger in upcoming
-        updates.
+        Push reminders stay on only for the devices you enable, and on iPhone
+        and iPad they require installing Sonder to your Home Screen first.
       </p>
     </>
   );

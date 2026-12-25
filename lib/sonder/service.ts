@@ -19,6 +19,7 @@ import {
   type GenerateReplacementInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
+import type { PushProvider, PushSendResult } from "./push";
 import type { SonderRepository } from "./repository";
 import {
   addLocalDays,
@@ -34,10 +35,12 @@ import {
   MAX_DECK_CARDS,
   MAX_FRESH_REJECTIONS_PER_DAY,
   MIN_CONTENT_DIRECTIONS,
+  THREE_HOUR_REMINDER_LEAD_MS,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
   formatsForPlatform,
   type Commitment,
+  type CommitmentReminder,
   type ContentDirection,
   type ContentDirectionDraft,
   type ContentFormat,
@@ -50,6 +53,9 @@ import {
   type IdeaSnapshot,
   type LanguagePreference,
   type OnboardingAnswers,
+  type PushNotificationPayload,
+  type PushReminderKind,
+  type PushSubscription,
   type RejectionEvent,
   type SessionUser,
   type WeeklyQuotaSuggestion,
@@ -60,6 +66,8 @@ import {
   selectedPlatforms,
   validateContentDirectionDrafts,
   validateLanguage,
+  validatePushEndpoint,
+  validatePushSubscriptionInput,
   validateSessionUser,
   validateTimezone,
   validateWeeklyQuota,
@@ -77,6 +85,7 @@ export type RetryOptions = {
 export type SonderServiceDeps = {
   repo: SonderRepository;
   provider?: ContentProvider;
+  push?: PushProvider;
   clock?: SonderClock;
   ids?: IdGenerator;
   retry?: RetryOptions;
@@ -194,8 +203,25 @@ export type FinalizationResult = {
   commitmentsMissed: number;
 };
 
+export type ReminderRunResult = {
+  creatorsProcessed: number;
+  remindersProcessed: number;
+  remindersSent: number;
+  remindersCancelled: number;
+  remindersFailed: number;
+  notificationsDelivered: number;
+  subscriptionsPruned: number;
+};
+
 export type ScheduledJobsResult = {
   finalization: FinalizationResult;
+  reminders?: ReminderRunResult;
+};
+
+export type PushSubscriptionRemovalResult = {
+  removed: boolean;
+  subscriptionsRemaining: number;
+  remindersEnabled: boolean;
 };
 
 export type JournalOptions = {
@@ -581,6 +607,9 @@ export function createSonderService(deps: SonderServiceDeps) {
       new Promise<void>((resolve) => {
         setTimeout(resolve, delayMs);
       }));
+  const push: PushProvider = deps.push ?? {
+    send: () => ({ ok: true }),
+  };
 
   const nowIso = () => clock().toISOString();
 
@@ -657,6 +686,361 @@ export function createSonderService(deps: SonderServiceDeps) {
       }
     }
     throw new GenerationError(persistentFailureMessage);
+  }
+
+  type ReminderDispatchOutcome = {
+    status: "sent" | "cancelled" | "pending" | "skipped";
+    delivered: number;
+    pruned: number;
+  };
+
+  function buildReminderPayload(
+    kind: PushReminderKind,
+    commitment: Commitment,
+  ): PushNotificationPayload {
+    const hook = commitment.ideaSnapshot.hook.trim();
+    const title =
+      kind === "start"
+        ? "Your Commitment has started"
+        : "3 hours left on today's Commitment";
+    const body =
+      kind === "start"
+        ? `You locked "${hook}". Publish it or skip today before your Deadline.`
+        : `"${hook}" is still unresolved. Publish it or skip the day before midnight.`;
+    return {
+      kind,
+      commitmentId: commitment.id,
+      title,
+      body,
+      url: "/today",
+      tag: `sonder-${kind === "start" ? "start" : "three-hour"}-${commitment.id}`,
+    };
+  }
+
+  async function ensureCommitmentReminders(
+    profile: CreatorProfile,
+    commitment: Commitment,
+    at: string,
+  ): Promise<CommitmentReminder[]> {
+    const existing = await repo.listCommitmentReminders(profile.id, {
+      commitmentId: commitment.id,
+    });
+    const byKind = new Map(
+      existing.map((reminder) => [reminder.kind, reminder]),
+    );
+    const deadlineMs = Date.parse(commitment.deadlineAt);
+    const specs: Array<{ kind: PushReminderKind; dueAt: string }> = [
+      { kind: "start", dueAt: commitment.lockedAt },
+      {
+        kind: "three_hour",
+        dueAt: Number.isFinite(deadlineMs)
+          ? new Date(
+              deadlineMs - THREE_HOUR_REMINDER_LEAD_MS,
+            ).toISOString()
+          : commitment.deadlineAt,
+      },
+    ];
+    const reminders: CommitmentReminder[] = [];
+    for (const spec of specs) {
+      const existingReminder = byKind.get(spec.kind);
+      if (existingReminder) {
+        reminders.push(existingReminder);
+        continue;
+      }
+      const created = await repo.upsertCommitmentReminder({
+        id: ids(),
+        creatorId: profile.id,
+        commitmentId: commitment.id,
+        kind: spec.kind,
+        dueAt: spec.dueAt,
+        status: "pending",
+        sentAt: null,
+        cancelledAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+      reminders.push(created);
+    }
+    return reminders;
+  }
+
+  async function recordReminderCancellation(
+    creatorId: string,
+    commitmentId: string,
+    kind: PushReminderKind,
+    cancelledAt: string,
+  ): Promise<void> {
+    try {
+      await push.cancelReminder?.({
+        creatorId,
+        commitmentId,
+        kind,
+        cancelledAt,
+      });
+    } catch (error) {
+      console.error("Push reminder cancellation notification failed", error);
+    }
+  }
+
+  async function cancelCommitmentReminders(
+    creatorId: string,
+    commitmentId: string,
+    cancelledAt: string,
+  ): Promise<number> {
+    const reminders = await repo.listCommitmentReminders(creatorId, {
+      commitmentId,
+    });
+    let cancelled = 0;
+    const notifiedKinds = new Set<PushReminderKind>();
+    for (const reminder of reminders) {
+      if (reminder.status === "cancelled") continue;
+      if (reminder.status === "pending") {
+        await repo.updateCommitmentReminder({
+          ...reminder,
+          status: "cancelled",
+          cancelledAt,
+          updatedAt: cancelledAt,
+        });
+        cancelled += 1;
+      }
+      if (!notifiedKinds.has(reminder.kind)) {
+        notifiedKinds.add(reminder.kind);
+        await recordReminderCancellation(
+          creatorId,
+          commitmentId,
+          reminder.kind,
+          cancelledAt,
+        );
+      }
+    }
+    return cancelled;
+  }
+
+  async function safeCancelCommitmentReminders(
+    creatorId: string,
+    commitmentId: string,
+    cancelledAt: string,
+  ): Promise<number> {
+    try {
+      return await cancelCommitmentReminders(
+        creatorId,
+        commitmentId,
+        cancelledAt,
+      );
+    } catch (error) {
+      console.error("Failed to cancel Commitment push reminders", error);
+      return 0;
+    }
+  }
+
+  async function markCommitmentThreeHourReminderSent(
+    commitment: Commitment,
+    sentAt: string,
+  ): Promise<void> {
+    if (commitment.threeHourReminderSentAt) return;
+    try {
+      await repo.updateCommitment({
+        ...commitment,
+        threeHourReminderSentAt: sentAt,
+        updatedAt: sentAt,
+      });
+    } catch (error) {
+      console.error("Failed to record three-hour reminder delivery", error);
+    }
+  }
+
+  async function dispatchReminder(
+    profile: CreatorProfile,
+    commitment: Commitment,
+    reminder: CommitmentReminder,
+    now: Date,
+  ): Promise<ReminderDispatchOutcome> {
+    const outcome: ReminderDispatchOutcome = {
+      status: "skipped",
+      delivered: 0,
+      pruned: 0,
+    };
+    if (reminder.status !== "pending") return outcome;
+    const nowIso = now.toISOString();
+    const dueMs = Date.parse(reminder.dueAt);
+    if (!Number.isFinite(dueMs) || dueMs > now.getTime()) return outcome;
+
+    const deadlineMs = Date.parse(commitment.deadlineAt);
+    const cancel = async () => {
+      await repo.updateCommitmentReminder({
+        ...reminder,
+        status: "cancelled",
+        cancelledAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await recordReminderCancellation(
+        profile.id,
+        commitment.id,
+        reminder.kind,
+        nowIso,
+      );
+      outcome.status = "cancelled";
+      return outcome;
+    };
+
+    if (
+      commitment.status !== "active" ||
+      !Number.isFinite(deadlineMs) ||
+      now.getTime() >= deadlineMs
+    ) {
+      return cancel();
+    }
+    const dayOutcome = await repo.getDayOutcomeForLocalDay(
+      profile.id,
+      commitment.localDay,
+    );
+    if (dayOutcome) {
+      return cancel();
+    }
+    if (reminder.kind === "three_hour" && commitment.threeHourReminderSentAt) {
+      await repo.updateCommitmentReminder({
+        ...reminder,
+        status: "sent",
+        sentAt: commitment.threeHourReminderSentAt,
+        updatedAt: nowIso,
+      });
+      outcome.status = "sent";
+      return outcome;
+    }
+
+    const subscriptions = await repo.listPushSubscriptions(profile.id);
+    if (subscriptions.length === 0) {
+      await repo.updateCommitmentReminder({
+        ...reminder,
+        status: "sent",
+        sentAt: nowIso,
+        updatedAt: nowIso,
+      });
+      if (reminder.kind === "three_hour") {
+        await markCommitmentThreeHourReminderSent(commitment, nowIso);
+      }
+      outcome.status = "sent";
+      return outcome;
+    }
+
+    const payload = buildReminderPayload(reminder.kind, commitment);
+    let delivered = 0;
+    let transientFailed = 0;
+    let pruned = 0;
+    for (const subscription of subscriptions) {
+      let result: PushSendResult | void;
+      try {
+        result = await push.send(subscription, payload);
+      } catch {
+        result = { ok: false, transient: true };
+      }
+      if (result === undefined || result.ok) {
+        delivered += 1;
+        continue;
+      }
+      if (result.expired) {
+        try {
+          const removed = await repo.deletePushSubscription(
+            profile.id,
+            subscription.endpoint,
+          );
+          if (removed) pruned += 1;
+        } catch (error) {
+          console.error("Failed to prune expired push subscription", error);
+        }
+        continue;
+      }
+      transientFailed += 1;
+    }
+    outcome.delivered = delivered;
+    outcome.pruned = pruned;
+
+    if (delivered > 0 || transientFailed === 0) {
+      await repo.updateCommitmentReminder({
+        ...reminder,
+        status: "sent",
+        sentAt: nowIso,
+        updatedAt: nowIso,
+      });
+      if (reminder.kind === "three_hour") {
+        await markCommitmentThreeHourReminderSent(commitment, nowIso);
+      }
+      outcome.status = "sent";
+      return outcome;
+    }
+    outcome.status = "pending";
+    return outcome;
+  }
+
+  async function processDueReminders(
+    now: Date,
+  ): Promise<ReminderRunResult> {
+    const result: ReminderRunResult = {
+      creatorsProcessed: 0,
+      remindersProcessed: 0,
+      remindersSent: 0,
+      remindersCancelled: 0,
+      remindersFailed: 0,
+      notificationsDelivered: 0,
+      subscriptionsPruned: 0,
+    };
+    const profiles = await repo.listProfiles();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    for (const profile of profiles) {
+      const pending = await repo.listCommitmentReminders(profile.id, {
+        status: "pending",
+      });
+      if (pending.length === 0) continue;
+      result.creatorsProcessed += 1;
+
+      for (const reminder of pending) {
+        const dueMs = Date.parse(reminder.dueAt);
+        if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+        result.remindersProcessed += 1;
+        try {
+          const commitment = await repo.getCommitment(
+            profile.id,
+            reminder.commitmentId,
+          );
+          if (!commitment) {
+            await repo.updateCommitmentReminder({
+              ...reminder,
+              status: "cancelled",
+              cancelledAt: nowIso,
+              updatedAt: nowIso,
+            });
+            result.remindersCancelled += 1;
+            await recordReminderCancellation(
+              profile.id,
+              reminder.commitmentId,
+              reminder.kind,
+              nowIso,
+            );
+            continue;
+          }
+          const dispatch = await dispatchReminder(
+            profile,
+            commitment,
+            reminder,
+            now,
+          );
+          result.notificationsDelivered += dispatch.delivered;
+          result.subscriptionsPruned += dispatch.pruned;
+          if (dispatch.status === "sent") result.remindersSent += 1;
+          else if (dispatch.status === "cancelled") {
+            result.remindersCancelled += 1;
+          } else if (dispatch.status === "pending") {
+            result.remindersFailed += 1;
+          }
+        } catch (error) {
+          result.remindersFailed += 1;
+          console.error("Failed to process Commitment push reminder", error);
+        }
+      }
+    }
+    return result;
   }
 
   async function requireProfile(creatorId: string): Promise<CreatorProfile> {
@@ -1854,6 +2238,64 @@ export function createSonderService(deps: SonderServiceDeps) {
     });
   }
 
+  async function listPushSubscriptions(
+    creatorId: string,
+  ): Promise<PushSubscription[]> {
+    await requireProfile(creatorId);
+    return repo.listPushSubscriptions(creatorId);
+  }
+
+  async function savePushSubscription(
+    creatorId: string,
+    input: unknown,
+  ): Promise<PushSubscription> {
+    const profile = await requireProfile(creatorId);
+    const { endpoint, keys } = validatePushSubscriptionInput(input);
+    const existing = await repo.listPushSubscriptions(creatorId);
+    const match = existing.find(
+      (candidate) => candidate.endpoint === endpoint,
+    );
+    const now = nowIso();
+    const saved = await repo.upsertPushSubscription({
+      id: match?.id ?? ids(),
+      creatorId,
+      endpoint,
+      keys,
+      createdAt: match?.createdAt ?? now,
+    });
+    if (!profile.remindersEnabled) {
+      await repo.updateProfile({
+        ...profile,
+        remindersEnabled: true,
+        updatedAt: now,
+      });
+    }
+    return saved;
+  }
+
+  async function removePushSubscription(
+    creatorId: string,
+    inputEndpoint: unknown,
+  ): Promise<PushSubscriptionRemovalResult> {
+    const profile = await requireProfile(creatorId);
+    const endpoint = validatePushEndpoint(inputEndpoint);
+    const removed = await repo.deletePushSubscription(creatorId, endpoint);
+    const remaining = await repo.listPushSubscriptions(creatorId);
+    const remindersEnabled = remaining.length > 0;
+    if (profile.remindersEnabled !== remindersEnabled) {
+      await repo.updateProfile({
+        ...profile,
+        remindersEnabled,
+        updatedAt: nowIso(),
+      });
+    }
+    return {
+      removed,
+      subscriptionsRemaining: remaining.length,
+      remindersEnabled,
+    };
+  }
+
   async function getActiveCommitment(
     creatorId: string,
   ): Promise<Commitment | null> {
@@ -2008,6 +2450,23 @@ export function createSonderService(deps: SonderServiceDeps) {
         }
       }
       throw error;
+    }
+
+    try {
+      const reminders = await ensureCommitmentReminders(
+        profile,
+        commitment,
+        lockedAt,
+      );
+      const startReminder = reminders.find(
+        (reminder) => reminder.kind === "start",
+      );
+      if (startReminder) {
+        await dispatchReminder(profile, commitment, startReminder, now);
+      }
+    } catch (error) {
+      // Push reminder failures must never break Locking a Content Idea.
+      console.error("Failed to schedule Commitment reminders", error);
     }
 
     const directions = await getActiveDirections(creatorId);
@@ -2333,6 +2792,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       updatedCard,
       outcome,
     });
+    await safeCancelCommitmentReminders(creatorId, commitment.id, resolvedAt);
 
     const timezone = resolveTimezone(profile);
     const directions = await getActiveDirections(creatorId);
@@ -2430,6 +2890,7 @@ export function createSonderService(deps: SonderServiceDeps) {
         updatedCard,
         outcome,
       });
+      await safeCancelCommitmentReminders(creatorId, commitment.id, resolvedAt);
     } else {
       const storedTimezone = profile.timezone ?? timezone;
       if (localDay < localDayString(now, storedTimezone)) {
@@ -2520,6 +2981,11 @@ export function createSonderService(deps: SonderServiceDeps) {
         resolvedAt: commitment.deadlineAt,
         updatedAt: finalizedAt,
       });
+      await safeCancelCommitmentReminders(
+        profile.id,
+        commitment.id,
+        finalizedAt,
+      );
       commitmentsMissed += 1;
 
       const cards = await repo.listIdeaCards(profile.id, commitment.deckId);
@@ -2970,8 +3436,13 @@ export function createSonderService(deps: SonderServiceDeps) {
   async function runScheduledJobs(
     nowOverride?: Date,
   ): Promise<ScheduledJobsResult> {
-    const finalization = await finalizeMissedDays(nowOverride);
-    return { finalization };
+    const now = nowOverride ?? clock();
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+      throw new ValidationError("Scheduled job time must be a valid Date.");
+    }
+    const finalization = await finalizeMissedDays(now);
+    const reminders = await processDueReminders(now);
+    return { finalization, reminders };
   }
 
   return {
@@ -3007,6 +3478,9 @@ export function createSonderService(deps: SonderServiceDeps) {
     getJournal,
     getAnalytics,
     runScheduledJobs,
+    listPushSubscriptions,
+    savePushSubscription,
+    removePushSubscription,
   };
 }
 

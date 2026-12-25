@@ -1,3 +1,4 @@
+import { FakePushProvider } from "./fake-push";
 import { createContentProvider } from "./providers";
 import { createSonderService, type SonderService } from "./service";
 import { MemoryRepository } from "./memory-repository";
@@ -5,6 +6,7 @@ import { MemoryRepository } from "./memory-repository";
 type LocalRuntimeGlobal = typeof globalThis & {
   __sonderLocalRepository?: MemoryRepository;
   __sonderLocalService?: SonderService;
+  __sonderLocalPushProvider?: FakePushProvider;
   __sonderLocalNowOverride?: string;
 };
 
@@ -47,12 +49,23 @@ export function getLocalRepository(): MemoryRepository {
   return globalStore.__sonderLocalRepository;
 }
 
+export function getLocalPushProvider(): FakePushProvider {
+  const globalStore = getGlobal();
+  if (!globalStore.__sonderLocalPushProvider) {
+    globalStore.__sonderLocalPushProvider = new FakePushProvider({
+      clock: () => getLocalNow(),
+    });
+  }
+  return globalStore.__sonderLocalPushProvider;
+}
+
 export function getLocalService(): SonderService {
   const globalStore = getGlobal();
   if (!globalStore.__sonderLocalService) {
     globalStore.__sonderLocalService = createSonderService({
       repo: getLocalRepository(),
       provider: createContentProvider({ localMode: true }),
+      push: getLocalPushProvider(),
       clock: () => getLocalNow(),
     });
   }
@@ -63,5 +76,6 @@ export function resetLocalRuntime(): void {
   const globalStore = getGlobal();
   delete globalStore.__sonderLocalService;
   delete globalStore.__sonderLocalRepository;
+  delete globalStore.__sonderLocalPushProvider;
   delete globalStore.__sonderLocalNowOverride;
 }

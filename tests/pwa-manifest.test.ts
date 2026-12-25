@@ -74,5 +74,9 @@ describe("PWA manifest and icons", () => {
     expect(source).toMatch(/addEventListener\(["']install["']/);
     expect(source).toMatch(/addEventListener\(["']activate["']/);
     expect(source).toMatch(/addEventListener\(["']fetch["']/);
+    expect(source).toMatch(/addEventListener\(["']push["']/);
+    expect(source).toMatch(/addEventListener\(["']notificationclick["']/);
+    expect(source).toContain("showNotification");
+    expect(source).toContain("/today");
   });
 });

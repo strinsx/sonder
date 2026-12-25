@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 import { getLocalService } from "./local-runtime";
 import { createContentProvider } from "./providers";
+import { createPushProvider } from "./push";
 import { SupabaseRepository } from "./supabase-repository";
 import { createSonderService, type SonderService } from "./service";
 
@@ -19,6 +20,7 @@ export async function getSonderService(): Promise<SonderService> {
   return createSonderService({
     repo: new SupabaseRepository(client),
     provider: createContentProvider({ localMode: false }),
+    push: createPushProvider({ localMode: false }),
   });
 }
 
@@ -34,5 +36,6 @@ export async function getScheduledSonderService(): Promise<SonderService> {
   return createSonderService({
     repo: new SupabaseRepository(getSupabaseAdminClient()),
     provider: createContentProvider({ localMode: false }),
+    push: createPushProvider({ localMode: false }),
   });
 }
