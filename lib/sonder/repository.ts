@@ -57,6 +57,11 @@ export interface SonderRepository {
     directionId: string,
     retiredAt: string,
   ): Promise<ContentDirection>;
+  /** Removes a never-committed Content Direction during refresh rollback. */
+  deleteContentDirection(
+    creatorId: string,
+    directionId: string,
+  ): Promise<void>;
 
   getDeckForLocalDay(
     creatorId: string,

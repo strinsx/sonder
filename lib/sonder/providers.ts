@@ -30,11 +30,20 @@ export {
 export { DEFAULT_GEMINI_MODEL, GeminiContentProvider };
 export type { WeeklyQuotaSuggestion } from "./types";
 
+export type DirectionProposalContext = {
+  name: string;
+  description: string;
+};
+
 export type DirectionProposalInput = {
   answers: OnboardingAnswers;
   language: SupportedLanguage;
   platforms: string[];
   goal: GoalId | "";
+  mode?: "onboarding" | "refresh";
+  currentAnswers?: OnboardingAnswers;
+  activeDirections?: DirectionProposalContext[];
+  retiredDirections?: DirectionProposalContext[];
 };
 
 export type WeeklyQuotaSuggestionInput = {
@@ -344,6 +353,192 @@ const DETERMINISTIC_DIRECTIONS: Record<
     {
       name: "受众问题",
       description: "回答受众已经在提出的问题。",
+    },
+  ],
+};
+
+const DETERMINISTIC_REFRESH_DIRECTIONS: Record<
+  SupportedLanguage,
+  readonly ContentDirectionDraft[]
+> = {
+  English: [
+    {
+      name: "Studio Notes",
+      description: "Short reflections and decisions from ongoing projects.",
+    },
+    {
+      name: "How-To Sessions",
+      description: "Practical walkthroughs the audience can try today.",
+    },
+    {
+      name: "Lessons Learned",
+      description: "Honest takeaways from mistakes, experiments, and iterations.",
+    },
+    {
+      name: "Behind the Scenes",
+      description: "The routines, tools, and choices behind the work.",
+    },
+  ],
+  Spanish: [
+    {
+      name: "Notas de estudio",
+      description: "Reflexiones breves y decisiones de proyectos en curso.",
+    },
+    {
+      name: "Sesiones prácticas",
+      description: "Recorridos prácticos que tu audiencia puede probar hoy.",
+    },
+    {
+      name: "Lecciones aprendidas",
+      description: "Aprendizajes honestos de errores, experimentos e iteraciones.",
+    },
+    {
+      name: "Detrás de escena",
+      description: "Las rutinas, herramientas y decisiones detrás del trabajo.",
+    },
+  ],
+  French: [
+    {
+      name: "Notes d'atelier",
+      description: "Réflexions courtes et décisions issues de projets en cours.",
+    },
+    {
+      name: "Sessions pratiques",
+      description: "Des pas-à-pas concrets que votre audience peut tester aujourd'hui.",
+    },
+    {
+      name: "Leçons apprises",
+      description: "Retours honnêtes sur les erreurs, expériences et itérations.",
+    },
+    {
+      name: "Dans les coulisses",
+      description: "Les routines, outils et choix derrière le travail.",
+    },
+  ],
+  German: [
+    {
+      name: "Ateliernotizen",
+      description: "Kurze Gedanken und Entscheidungen aus laufenden Projekten.",
+    },
+    {
+      name: "Praxissitzungen",
+      description: "Konkrete Anleitungen, die Ihr Publikum heute ausprobieren kann.",
+    },
+    {
+      name: "Gelernte Lektionen",
+      description: "Ehrliche Erkenntnisse aus Fehlern, Experimenten und Iterationen.",
+    },
+    {
+      name: "Hinter den Kulissen",
+      description: "Routinen, Werkzeuge und Entscheidungen hinter der Arbeit.",
+    },
+  ],
+  Portuguese: [
+    {
+      name: "Notas de estúdio",
+      description: "Reflexões curtas e decisões de projetos em andamento.",
+    },
+    {
+      name: "Sessões práticas",
+      description: "Passo a passo prático que sua audiência pode testar hoje.",
+    },
+    {
+      name: "Lições aprendidas",
+      description: "Aprendizados honestos de erros, experimentos e iterações.",
+    },
+    {
+      name: "Nos bastidores",
+      description: "As rotinas, ferramentas e escolhas por trás do trabalho.",
+    },
+  ],
+  Italian: [
+    {
+      name: "Note di studio",
+      description: "Riflessioni brevi e decisioni da progetti in corso.",
+    },
+    {
+      name: "Sessioni pratiche",
+      description: "Percorsi pratici che il tuo pubblico può provare oggi.",
+    },
+    {
+      name: "Lezioni imparate",
+      description: "Spunti onesti da errori, esperimenti e iterazioni.",
+    },
+    {
+      name: "Dietro le quinte",
+      description: "Routine, strumenti e scelte dietro il lavoro.",
+    },
+  ],
+  Japanese: [
+    {
+      name: "スタジオノート",
+      description: "進行中のプロジェクトからの短い振り返りと判断の記録。",
+    },
+    {
+      name: "実践セッション",
+      description: "読者が今日試せる具体的な手順の解説。",
+    },
+    {
+      name: "学んだ教訓",
+      description: "失敗や実験、試行錯誤から得た正直な学び。",
+    },
+    {
+      name: "舞台裏",
+      description: "仕事を支える日々の習慣、道具、選択肢。",
+    },
+  ],
+  Hindi: [
+    {
+      name: "स्टूडियो नोट्स",
+      description: "चल रही परियोजनाओं से छोटे विचार और निर्णय।",
+    },
+    {
+      name: "व्यावहारिक सत्र",
+      description: "आज ही आज़माने योग्य व्यावहारिक चरण-दर-चरण मार्गदर्शन।",
+    },
+    {
+      name: "सीखे गए सबक",
+      description: "गलतियों, प्रयोगों और दोहराव से मिली ईमानदार सीख।",
+    },
+    {
+      name: "पर्दे के पीछे",
+      description: "काम के पीछे की दिनचर्या, औज़ार और फ़ैसले।",
+    },
+  ],
+  Arabic: [
+    {
+      name: "ملاحظات الاستوديو",
+      description: "تأملات قصيرة وقرارات من مشاريع جارية.",
+    },
+    {
+      name: "جلسات عملية",
+      description: "خطوات تطبيقية يمكن لجمهورك تجربتها اليوم.",
+    },
+    {
+      name: "دروس مستفادة",
+      description: "خلاصات صادقة من الأخطاء والتجارب والتحسينات.",
+    },
+    {
+      name: "خلف الكواليس",
+      description: "الروتين والأدوات والخيارات وراء العمل.",
+    },
+  ],
+  "Chinese (Simplified)": [
+    {
+      name: "工作室笔记",
+      description: "来自进行中项目的简短思考与决策记录。",
+    },
+    {
+      name: "实践课堂",
+      description: "受众今天就能尝试的实用分步讲解。",
+    },
+    {
+      name: "经验教训",
+      description: "从错误、实验和反复打磨中得到的真诚收获。",
+    },
+    {
+      name: "幕后故事",
+      description: "工作背后的日常习惯、工具与选择。",
     },
   ],
 };
@@ -681,8 +876,12 @@ export class DeterministicContentProvider implements ContentProvider {
     if (this.delayMs > 0) {
       await this.sleep(this.delayMs);
     }
+    const table =
+      input.mode === "refresh"
+        ? DETERMINISTIC_REFRESH_DIRECTIONS
+        : DETERMINISTIC_DIRECTIONS;
     const directions =
-      DETERMINISTIC_DIRECTIONS[input.language] ?? DETERMINISTIC_DIRECTIONS.English;
+      table[input.language] ?? table.English;
     return directions.map((direction) => ({ ...direction }));
   }
 

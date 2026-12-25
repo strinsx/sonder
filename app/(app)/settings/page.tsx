@@ -4,6 +4,7 @@ import { LogOut } from "lucide-react";
 import { signOutAction } from "@/app/actions/auth";
 import { GoogleIcon } from "@/components/sonder/google-icon";
 import { PageIntro } from "@/components/sonder/page-intro";
+import { SettingsDirectionRefresh } from "@/components/sonder/settings-direction-refresh";
 import { SettingsLanguage } from "@/components/sonder/settings-language";
 import { SettingsWeeklyQuota } from "@/components/sonder/settings-weekly-quota";
 import { SettingsSection } from "@/components/sonder/settings-section";
@@ -24,7 +25,8 @@ export default async function SettingsPage() {
   const initial = displayName.charAt(0).toUpperCase();
   const matchedLanguage = detectDominantLanguage(profile.answers);
   const service = await getSonderService();
-  const activeDirections = await service.getActiveDirections(profile.id);
+  const refreshState = await service.getDirectionRefreshState(profile.id);
+  const activeDirections = refreshState.activeDirections;
   const currentWeek = await service.getCurrentWeekQuota(profile.id);
 
   return (
@@ -68,6 +70,15 @@ export default async function SettingsPage() {
             onboarding to shape your Deck.
           </div>
         )}
+
+        <div className="mt-4">
+          <SettingsDirectionRefresh
+            initialAnswers={refreshState.answers}
+            initialLanguage={refreshState.language}
+            initialActiveDirections={refreshState.activeDirections}
+            initialRetiredDirections={refreshState.retiredDirections}
+          />
+        </div>
       </SettingsSection>
 
       <SettingsSection

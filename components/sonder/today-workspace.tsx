@@ -1375,8 +1375,10 @@ export function TodayWorkspace({
     <div
       data-testid="today-workspace"
       data-local-day={today.localDay}
+      data-deck-id={today.deck?.id ?? ""}
       data-commitment-id={today.commitment?.id ?? ""}
       data-commitment-status={today.commitment?.status ?? ""}
+      data-commitment-deadline-at={today.commitment?.deadlineAt ?? ""}
       data-day-outcome={today.dayOutcome?.outcome ?? ""}
       data-can-lock={today.canLock ? "true" : "false"}
       data-can-reject={today.canReject ? "true" : "false"}

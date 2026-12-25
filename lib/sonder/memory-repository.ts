@@ -109,6 +109,17 @@ export class MemoryRepository implements SonderRepository {
     return clone(retired);
   }
 
+  async deleteContentDirection(
+    creatorId: string,
+    directionId: string,
+  ): Promise<void> {
+    const existing = this.contentDirections.get(directionId);
+    if (!existing || existing.creatorId !== creatorId) {
+      throw new NotFoundError("Content Direction not found.");
+    }
+    this.contentDirections.delete(directionId);
+  }
+
   async getDeckForLocalDay(
     creatorId: string,
     localDay: string,
