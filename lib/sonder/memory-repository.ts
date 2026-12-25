@@ -311,7 +311,11 @@ export class MemoryRepository implements SonderRepository {
         (commitment) =>
           commitment.creatorId === creatorId &&
           (options.status === undefined ||
-            commitment.status === options.status),
+            commitment.status === options.status) &&
+          (options.fromLocalDay === undefined ||
+            commitment.localDay >= options.fromLocalDay) &&
+          (options.toLocalDay === undefined ||
+            commitment.localDay <= options.toLocalDay),
       )
       .sort(
         (a, b) =>
@@ -456,9 +460,29 @@ export class MemoryRepository implements SonderRepository {
       ) {
         return false;
       }
-      if (options.localDay !== undefined) {
+      if (
+        options.localDay !== undefined ||
+        options.fromLocalDay !== undefined ||
+        options.toLocalDay !== undefined
+      ) {
         const commitment = this.commitments.get(event.commitmentId);
-        if (!commitment || commitment.localDay !== options.localDay) {
+        if (!commitment) return false;
+        if (
+          options.localDay !== undefined &&
+          commitment.localDay !== options.localDay
+        ) {
+          return false;
+        }
+        if (
+          options.fromLocalDay !== undefined &&
+          commitment.localDay < options.fromLocalDay
+        ) {
+          return false;
+        }
+        if (
+          options.toLocalDay !== undefined &&
+          commitment.localDay > options.toLocalDay
+        ) {
           return false;
         }
       }

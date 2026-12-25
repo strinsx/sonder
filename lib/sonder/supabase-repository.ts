@@ -484,6 +484,12 @@ export class SupabaseRepository implements SonderRepository {
     if (options.status) {
       query = query.eq("status", options.status);
     }
+    if (options.fromLocalDay !== undefined) {
+      query = query.gte("local_day", options.fromLocalDay);
+    }
+    if (options.toLocalDay !== undefined) {
+      query = query.lte("local_day", options.toLocalDay);
+    }
     const { data, error } = await query
       .order("local_day", { ascending: true })
       .order("created_at", { ascending: true })
@@ -641,12 +647,28 @@ export class SupabaseRepository implements SonderRepository {
     creatorId: string,
     options: ListRejectionEventsOptions = {},
   ): Promise<RejectionEvent[]> {
-    if (options.localDay !== undefined) {
-      const { data, error } = await this.client
+    const hasDayFilter =
+      options.localDay !== undefined ||
+      options.fromLocalDay !== undefined ||
+      options.toLocalDay !== undefined;
+    if (hasDayFilter) {
+      let query = this.client
         .from("rejection_events")
         .select("*, commitments!inner(local_day)")
-        .eq("creator_id", creatorId)
-        .eq("commitments.local_day", options.localDay)
+        .eq("creator_id", creatorId);
+      if (options.localDay !== undefined) {
+        query = query.eq("commitments.local_day", options.localDay);
+      }
+      if (options.fromLocalDay !== undefined) {
+        query = query.gte("commitments.local_day", options.fromLocalDay);
+      }
+      if (options.toLocalDay !== undefined) {
+        query = query.lte("commitments.local_day", options.toLocalDay);
+      }
+      if (options.commitmentId !== undefined) {
+        query = query.eq("commitment_id", options.commitmentId);
+      }
+      const { data, error } = await query
         .order("created_at", { ascending: true })
         .order("id", { ascending: true });
       if (error) throw error;
