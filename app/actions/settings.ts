@@ -51,6 +51,7 @@ export async function updateWeeklyQuotaAction(
 
     revalidatePath("/settings");
     revalidatePath("/today");
+    revalidatePath("/analytics");
     return { ok: true, data: { weeklyQuota: profile.weeklyQuota as number } };
   } catch (error) {
     if (error instanceof SonderError) {
