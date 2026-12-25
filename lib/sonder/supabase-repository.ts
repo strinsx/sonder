@@ -6,6 +6,7 @@ import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
+  ListIdeaCardsForCreatorOptions,
   ListRejectionEventsOptions,
   SonderRepository,
 } from "./repository";
@@ -358,6 +359,26 @@ export class SupabaseRepository implements SonderRepository {
       .eq("creator_id", creatorId)
       .eq("deck_id", deckId)
       .order("position", { ascending: true });
+    if (error) throw error;
+    return ((data ?? []) as IdeaCardRow[]).map(ideaCardFromRow);
+  }
+
+  async listIdeaCardsForCreator(
+    creatorId: string,
+    options: ListIdeaCardsForCreatorOptions = {},
+  ): Promise<IdeaCard[]> {
+    let query = this.client
+      .from("idea_cards")
+      .select("*")
+      .eq("creator_id", creatorId);
+    if (options.states && options.states.length > 0) {
+      query = query.in("state", options.states);
+    }
+    const { data, error } = await query
+      .order("created_at", { ascending: true })
+      .order("deck_id", { ascending: true })
+      .order("position", { ascending: true })
+      .order("id", { ascending: true });
     if (error) throw error;
     return ((data ?? []) as IdeaCardRow[]).map(ideaCardFromRow);
   }

@@ -8,6 +8,13 @@ import {
   TransientGenerationError,
   ValidationError,
 } from "./errors";
+import {
+  assertValidEmbedding,
+  cosineSimilarity,
+  ideaEmbeddingText,
+  isValidEmbedding,
+  type EmbeddingSimilarity,
+} from "./embeddings";
 import { detectDominantLanguage, effectiveLanguage } from "./language";
 import {
   DeterministicContentProvider,
@@ -17,6 +24,7 @@ import {
   type DirectionProposalInput,
   type GenerateDeckInput,
   type GenerateReplacementInput,
+  type RecentIdeaHistoryInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type { PushProvider, PushSendResult } from "./push";
@@ -31,6 +39,7 @@ import {
   nextLocalMidnight,
 } from "./time";
 import {
+  DEFAULT_SIMILARITY_THRESHOLD,
   MAX_CONTENT_DIRECTIONS,
   MAX_DECK_CARDS,
   MAX_FRESH_REJECTIONS_PER_DAY,
@@ -73,6 +82,11 @@ import {
   validateWeeklyQuota,
 } from "./validation";
 
+export {
+  cosineSimilarity,
+  normalizedCosineSimilarity,
+} from "./embeddings";
+
 export type SonderClock = () => Date;
 export type IdGenerator = () => string;
 
@@ -89,6 +103,8 @@ export type SonderServiceDeps = {
   clock?: SonderClock;
   ids?: IdGenerator;
   retry?: RetryOptions;
+  similarityThreshold?: number;
+  similarity?: EmbeddingSimilarity;
 };
 
 export type UpdateAnswersInput = {
@@ -321,6 +337,10 @@ type NormalizedDeckCard = {
   format: ContentFormat;
   platform: string;
 };
+
+type EmbeddedDeckCard = NormalizedDeckCard & { embedding: number[] };
+
+export const MAX_DEDUPE_REGENERATION_ATTEMPTS = 3;
 
 const PERSISTENT_DECK_FAILURE_MESSAGE =
   "Sonder couldn't generate today's Deck right now. Please try again.";
@@ -610,8 +630,284 @@ export function createSonderService(deps: SonderServiceDeps) {
   const push: PushProvider = deps.push ?? {
     send: () => ({ ok: true }),
   };
+  const similarityThreshold =
+    typeof deps.similarityThreshold === "number" &&
+    Number.isFinite(deps.similarityThreshold)
+      ? deps.similarityThreshold
+      : DEFAULT_SIMILARITY_THRESHOLD;
+  const similarity: EmbeddingSimilarity =
+    deps.similarity ?? cosineSimilarity;
 
   const nowIso = () => clock().toISOString();
+
+  type HistoricalIdeaRecord = {
+    cardId: string;
+    state: "published" | "rejected";
+    hook: string;
+    angle: string;
+    directionName: string;
+    embedding: number[] | null;
+    at: string;
+    card: IdeaCard | null;
+  };
+
+  type HistoricalContext = {
+    ideas: HistoricalIdeaRecord[];
+    embeddings: number[][];
+    recentHistory: RecentIdeaHistoryInput[];
+  };
+
+  function uniqueHooks(hooks: string[]): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const hook of hooks) {
+      const trimmed = hook.trim();
+      const key = trimmed.toLowerCase();
+      if (!trimmed || seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed);
+    }
+    return result;
+  }
+
+  function appendRecentHistory(
+    history: RecentIdeaHistoryInput[],
+    additions: RecentIdeaHistoryInput[],
+  ): RecentIdeaHistoryInput[] {
+    return [...history, ...additions].slice(-10);
+  }
+
+  function recentHistoryFromIdeas(
+    ideas: HistoricalIdeaRecord[],
+  ): RecentIdeaHistoryInput[] {
+    return ideas.slice(-10).map((idea) => ({
+      hook: idea.hook,
+      directionName: idea.directionName,
+    }));
+  }
+
+  async function loadHistoricalIdeas(
+    creatorId: string,
+  ): Promise<HistoricalIdeaRecord[]> {
+    const [cards, rejectionEvents, publishedCommitments] = await Promise.all([
+      repo.listIdeaCardsForCreator(creatorId, {
+        states: ["published", "rejected"],
+      }),
+      repo.listRejectionEvents(creatorId),
+      repo.listCommitments(creatorId, { status: "published" }),
+    ]);
+    const byKey = new Map<string, HistoricalIdeaRecord>();
+    const cardById = new Map(cards.map((card) => [card.id, card]));
+
+    for (const card of cards) {
+      const state = card.state === "published" ? "published" : "rejected";
+      byKey.set(`${state}:${card.id}`, {
+        cardId: card.id,
+        state,
+        hook: card.hook,
+        angle: card.angle,
+        directionName: card.directionName,
+        embedding: card.embedding,
+        at: card.updatedAt,
+        card,
+      });
+    }
+
+    for (const event of rejectionEvents) {
+      const key = `rejected:${event.rejectedCardId}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.at = event.createdAt;
+        continue;
+      }
+      const card = cardById.get(event.rejectedCardId);
+      byKey.set(key, {
+        cardId: event.rejectedCardId,
+        state: "rejected",
+        hook: card?.hook ?? event.rejectedIdeaSnapshot.hook,
+        angle: card?.angle ?? event.rejectedIdeaSnapshot.angle,
+        directionName:
+          card?.directionName ?? event.rejectedIdeaSnapshot.directionName,
+        embedding: card?.embedding ?? null,
+        at: event.createdAt,
+        card: card ?? null,
+      });
+    }
+
+    for (const commitment of publishedCommitments) {
+      const key = `published:${commitment.ideaCardId}`;
+      const at = commitment.resolvedAt ?? commitment.updatedAt;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.at = at;
+        continue;
+      }
+      const card = cardById.get(commitment.ideaCardId);
+      byKey.set(key, {
+        cardId: commitment.ideaCardId,
+        state: "published",
+        hook: card?.hook ?? commitment.ideaSnapshot.hook,
+        angle: card?.angle ?? commitment.ideaSnapshot.angle,
+        directionName:
+          card?.directionName ?? commitment.ideaSnapshot.directionName,
+        embedding: card?.embedding ?? null,
+        at,
+        card: card ?? null,
+      });
+    }
+
+    return [...byKey.values()].sort(
+      (a, b) =>
+        a.at.localeCompare(b.at) || a.cardId.localeCompare(b.cardId),
+    );
+  }
+
+  async function resolveHistoricalEmbedding(
+    idea: HistoricalIdeaRecord,
+  ): Promise<number[] | null> {
+    if (isValidEmbedding(idea.embedding)) {
+      return idea.embedding;
+    }
+    try {
+      const embedding = await embedTextWithRetry(
+        ideaEmbeddingText(idea),
+        PERSISTENT_DECK_FAILURE_MESSAGE,
+      );
+      idea.embedding = embedding;
+      if (idea.card) {
+        const updatedCard = { ...idea.card, embedding };
+        idea.card = updatedCard;
+        try {
+          await repo.updateIdeaCard(updatedCard);
+        } catch {
+          // Best-effort persistence; the embedding still guards this generation.
+        }
+      }
+      return embedding;
+    } catch (error) {
+      if (error instanceof QuotaExhaustedError) throw error;
+      return null;
+    }
+  }
+
+  async function loadHistoricalContext(
+    creatorId: string,
+  ): Promise<HistoricalContext> {
+    const ideas = await loadHistoricalIdeas(creatorId);
+    const embeddings: number[][] = [];
+    for (const idea of ideas) {
+      const embedding = await resolveHistoricalEmbedding(idea);
+      if (embedding) embeddings.push(embedding);
+    }
+    return {
+      ideas,
+      embeddings,
+      recentHistory: recentHistoryFromIdeas(ideas),
+    };
+  }
+
+  function isDuplicateEmbedding(
+    embedding: number[],
+    targets: readonly number[][],
+  ): boolean {
+    return targets.some(
+      (target) => similarity(embedding, target) >= similarityThreshold,
+    );
+  }
+
+  async function embedTextWithRetry(
+    text: string,
+    persistentFailureMessage: string,
+  ): Promise<number[]> {
+    return withGenerationRetry(
+      async () =>
+        assertValidEmbedding(await provider.embedText(text)),
+      persistentFailureMessage,
+    );
+  }
+
+  async function bestEffortCardEmbedding(
+    card: IdeaCard,
+    persistentFailureMessage: string,
+  ): Promise<number[] | null> {
+    if (isValidEmbedding(card.embedding)) return card.embedding;
+    try {
+      return await embedTextWithRetry(
+        ideaEmbeddingText(card),
+        persistentFailureMessage,
+      );
+    } catch (error) {
+      if (error instanceof QuotaExhaustedError) throw error;
+      return null;
+    }
+  }
+
+  async function generateDedupedDeck(params: {
+    input: GenerateDeckInput;
+    directions: ContentDirection[];
+    historicalEmbeddings: number[][];
+  }): Promise<EmbeddedDeckCard[]> {
+    let attemptInput = params.input;
+    let bestAccepted: EmbeddedDeckCard[] = [];
+
+    for (
+      let attempt = 0;
+      attempt < MAX_DEDUPE_REGENERATION_ATTEMPTS;
+      attempt += 1
+    ) {
+      const generated = await provider.generateDeck(attemptInput);
+      const normalized = normalizeDeckCards(
+        generated,
+        params.directions,
+        attemptInput.platforms,
+        MAX_DECK_CARDS,
+      );
+      const embedded: EmbeddedDeckCard[] = [];
+      for (const card of normalized) {
+        const embedding = assertValidEmbedding(
+          await provider.embedText(ideaEmbeddingText(card)),
+        );
+        embedded.push({ ...card, embedding });
+      }
+
+      const seen = [...params.historicalEmbeddings];
+      const accepted: EmbeddedDeckCard[] = [];
+      const duplicates: EmbeddedDeckCard[] = [];
+      for (const card of embedded) {
+        if (isDuplicateEmbedding(card.embedding, seen)) {
+          duplicates.push(card);
+        } else {
+          accepted.push(card);
+          seen.push(card.embedding);
+        }
+      }
+
+      if (accepted.length > bestAccepted.length) {
+        bestAccepted = accepted;
+      }
+      if (duplicates.length === 0) {
+        return accepted;
+      }
+      if (attempt === MAX_DEDUPE_REGENERATION_ATTEMPTS - 1) {
+        break;
+      }
+      attemptInput = {
+        ...attemptInput,
+        recentHistory: appendRecentHistory(
+          attemptInput.recentHistory ?? [],
+          duplicates.map((card) => ({
+            hook: card.hook,
+            directionName: card.directionName,
+          })),
+        ),
+      };
+    }
+
+    if (bestAccepted.length === 0) {
+      throw new GenerationError(PERSISTENT_DECK_FAILURE_MESSAGE);
+    }
+    return bestAccepted;
+  }
 
   function normalizePublishNoteOrLink(value: unknown): string | null {
     if (value === undefined || value === null) return null;
@@ -2135,6 +2431,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       });
     }
 
+    const history = await loadHistoricalContext(creatorId);
     const input: GenerateDeckInput = {
       answers: profile.answers,
       language: effectiveLanguage(profile.language, profile.answers),
@@ -2146,17 +2443,23 @@ export function createSonderService(deps: SonderServiceDeps) {
       platforms: selectedPlatforms(profile.answers),
       goal: profile.answers.goal,
       targetCount: MAX_DECK_CARDS,
+      recentHistory: history.recentHistory,
+      historicalIdeas: history.ideas.map((idea) => ({
+        hook: idea.hook,
+        angle: idea.angle,
+        directionName: idea.directionName,
+      })),
     };
 
-    const normalized = await withGenerationRetry(async () => {
-      const generated = await provider.generateDeck(input);
-      return normalizeDeckCards(
-        generated,
-        directions,
-        input.platforms,
-        MAX_DECK_CARDS,
-      );
-    }, PERSISTENT_DECK_FAILURE_MESSAGE);
+    const normalized = await withGenerationRetry(
+      () =>
+        generateDedupedDeck({
+          input,
+          directions,
+          historicalEmbeddings: history.embeddings,
+        }),
+      PERSISTENT_DECK_FAILURE_MESSAGE,
+    );
 
     const generatedAt = now.toISOString();
     const deck: Deck = {
@@ -2179,7 +2482,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       format: card.format,
       platform: card.platform,
       position,
-      embedding: null,
+      embedding: card.embedding,
       state: "available",
       isFresh: false,
       createdAt: generatedAt,
@@ -2531,21 +2834,35 @@ export function createSonderService(deps: SonderServiceDeps) {
 
     const nowIso = now.toISOString();
     const cachedReplacement = nextCachedRejectionCard(cards, commitment);
-    let replacementCard: IdeaCard;
-    let isFreshReplacement = false;
-
-    if (cachedReplacement) {
-      replacementCard = {
-        ...cachedReplacement,
-        state: "locked",
-        updatedAt: nowIso,
-      };
-    } else {
+    if (!cachedReplacement) {
       const freshUsed = freshRejectionsUsed(cards);
       if (freshUsed >= MAX_FRESH_REJECTIONS_PER_DAY) {
         throw new RejectLimitReachedError(REJECT_LIMIT_REASON);
       }
+    }
+    const currentEmbedding = await bestEffortCardEmbedding(
+      currentCard,
+      PERSISTENT_REJECTION_FAILURE_MESSAGE,
+    );
+    const currentCardWithEmbedding: IdeaCard = {
+      ...currentCard,
+      embedding: currentEmbedding,
+    };
+    let replacementCard: IdeaCard;
+    let isFreshReplacement = false;
 
+    if (cachedReplacement) {
+      const cachedEmbedding = await bestEffortCardEmbedding(
+        cachedReplacement,
+        PERSISTENT_REJECTION_FAILURE_MESSAGE,
+      );
+      replacementCard = {
+        ...cachedReplacement,
+        embedding: cachedEmbedding ?? cachedReplacement.embedding,
+        state: "locked",
+        updatedAt: nowIso,
+      };
+    } else {
       const activeDirections = await getActiveDirections(creatorId);
       const lockedName = lockedDirectionName(commitment);
       const lockedDirection =
@@ -2577,8 +2894,37 @@ export function createSonderService(deps: SonderServiceDeps) {
               description: direction.description,
             })),
           ];
-      const excludedHooks = cards.map((card) => card.hook);
-      const replacementInput: GenerateReplacementInput = {
+
+      const history = await loadHistoricalContext(creatorId);
+      const historicalEmbeddings = [
+        ...history.embeddings,
+        ...(isValidEmbedding(currentCardWithEmbedding.embedding)
+          ? [currentCardWithEmbedding.embedding]
+          : []),
+      ];
+      let attemptHistory = appendRecentHistory(history.recentHistory, [
+        {
+          hook: currentCardWithEmbedding.hook,
+          directionName: currentCardWithEmbedding.directionName,
+        },
+      ]);
+      let attemptExcludedHooks = uniqueHooks([
+        ...history.ideas.map((idea) => idea.hook),
+        currentCardWithEmbedding.hook,
+      ]);
+      let attemptHistoricalIdeas = [
+        ...history.ideas.map((idea) => ({
+          hook: idea.hook,
+          angle: idea.angle,
+          directionName: idea.directionName,
+        })),
+        {
+          hook: currentCardWithEmbedding.hook,
+          angle: currentCardWithEmbedding.angle,
+          directionName: currentCardWithEmbedding.directionName,
+        },
+      ];
+      const baseReplacementInput: GenerateReplacementInput = {
         answers: profile.answers,
         language: effectiveLanguage(profile.language, profile.answers),
         directions: directionsSnapshot,
@@ -2589,25 +2935,55 @@ export function createSonderService(deps: SonderServiceDeps) {
         },
         platforms: selectedPlatforms(profile.answers),
         goal: profile.answers.goal,
-        recentHistory: cards.map((card) => ({
-          hook: card.hook,
-          directionName: card.directionName,
-        })),
-        excludedHooks,
+        recentHistory: attemptHistory,
+        excludedHooks: attemptExcludedHooks,
+        historicalIdeas: attemptHistoricalIdeas,
       };
 
-      const normalized = await withGenerationRetry(async () => {
-        const generated = await provider.generateReplacement(replacementInput);
-        return normalizeReplacementCard(generated, {
+      const generatedReplacement = await withGenerationRetry(async () => {
+        const generated = await provider.generateReplacement({
+          ...baseReplacementInput,
+          recentHistory: attemptHistory,
+          excludedHooks: attemptExcludedHooks,
+          historicalIdeas: attemptHistoricalIdeas,
+        });
+        const candidate = normalizeReplacementCard(generated, {
           commitment,
           lockedDirection: {
             id: lockedDirection.id,
             name: lockedDirection.name,
             description: lockedDirection.description,
           },
-          selected: replacementInput.platforms,
+          selected: baseReplacementInput.platforms,
           existingCards: cards,
         });
+        const embedding = assertValidEmbedding(
+          await provider.embedText(ideaEmbeddingText(candidate)),
+        );
+        if (isDuplicateEmbedding(embedding, historicalEmbeddings)) {
+          attemptHistory = appendRecentHistory(attemptHistory, [
+            {
+              hook: candidate.hook,
+              directionName: candidate.directionName,
+            },
+          ]);
+          attemptExcludedHooks = uniqueHooks([
+            ...attemptExcludedHooks,
+            candidate.hook,
+          ]);
+          attemptHistoricalIdeas = [
+            ...attemptHistoricalIdeas,
+            {
+              hook: candidate.hook,
+              angle: candidate.angle,
+              directionName: candidate.directionName,
+            },
+          ];
+          throw new TransientGenerationError(
+            "The generated replacement Content Idea was too similar to a past Content Idea.",
+          );
+        }
+        return { normalized: candidate, embedding };
       }, PERSISTENT_REJECTION_FAILURE_MESSAGE);
 
       const maxPosition = cards.reduce(
@@ -2620,12 +2996,12 @@ export function createSonderService(deps: SonderServiceDeps) {
         creatorId,
         directionId: commitment.directionId,
         directionName: lockedDirection.name,
-        hook: normalized.hook,
-        angle: normalized.angle,
-        format: normalized.format,
-        platform: normalized.platform,
+        hook: generatedReplacement.normalized.hook,
+        angle: generatedReplacement.normalized.angle,
+        format: generatedReplacement.normalized.format,
+        platform: generatedReplacement.normalized.platform,
         position: maxPosition + 1,
-        embedding: null,
+        embedding: generatedReplacement.embedding,
         state: "locked",
         isFresh: true,
         createdAt: nowIso,
@@ -2635,7 +3011,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     }
 
     const rejectedCard: IdeaCard = {
-      ...currentCard,
+      ...currentCardWithEmbedding,
       state: "rejected",
       updatedAt: nowIso,
     };
