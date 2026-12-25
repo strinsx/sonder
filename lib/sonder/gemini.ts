@@ -7,6 +7,7 @@ import type {
   ContentProvider,
   DirectionProposalInput,
   GenerateDeckInput,
+  GenerateReplacementInput,
   WeeklyQuotaSuggestionInput,
 } from "./providers";
 import {
@@ -130,6 +131,103 @@ function buildDeckResponseSchema() {
     required: ["cards"],
     propertyOrdering: ["cards"],
   } as const;
+}
+
+const REPLACEMENT_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    card: {
+      type: "OBJECT",
+      properties: {
+        directionId: { type: "STRING" },
+        directionName: { type: "STRING" },
+        hook: { type: "STRING" },
+        angle: { type: "STRING" },
+        format: { type: "STRING", enum: [...FORMATS] },
+        platform: { type: "STRING" },
+      },
+      required: ["directionName", "hook", "angle", "format", "platform"],
+      propertyOrdering: [
+        "directionId",
+        "directionName",
+        "hook",
+        "angle",
+        "format",
+        "platform",
+      ],
+    },
+  },
+  required: ["card"],
+  propertyOrdering: ["card"],
+} as const;
+
+export function buildReplacementPrompt(input: GenerateReplacementInput): string {
+  const questionLines = ONBOARDING_QUESTIONS.map((question, index) => {
+    const answerKey = `q${index + 1}` as "q1" | "q2" | "q3" | "q4";
+    return `${index + 1}. ${question.prompt}\n${input.answers[answerKey] || "(not answered)"}`;
+  }).join("\n\n");
+
+  const platforms = input.platforms.length > 0 ? input.platforms : ["Other"];
+  const platformFormatLines = platforms
+    .map(
+      (platform) =>
+        `- ${platform}: ${formatsForPlatform(platform).join(", ")}`,
+    )
+    .join("\n");
+  const goalLabel = input.goal
+    ? `${GOAL_LABELS[input.goal]} (${input.goal})`
+    : "(not specified)";
+  const recentHistory = input.recentHistory ?? [];
+  const excluded = input.excludedHooks ?? [];
+  const historyLines =
+    recentHistory.length > 0
+      ? recentHistory
+          .slice(-10)
+          .map((item) => `- [${item.directionName}] ${item.hook}`)
+          .join("\n")
+      : "(none yet)";
+  const excludedLines =
+    excluded.length > 0
+      ? excluded.slice(-10).map((hook) => `- ${hook}`).join("\n")
+      : "(none)";
+  const directionLines = input.directions
+    .map(
+      (direction, index) =>
+        `${index + 1}. ${direction.name} — ${direction.description}`,
+    )
+    .join("\n");
+
+  return [
+    "You are Sonder's content strategist. Generate ONE fresh replacement Content Idea for one Creator's active Commitment.",
+    `Write the hook and angle in ${input.language}. Do not use another language.`,
+    `The replacement must stay inside the Creator's locked Content Direction "${input.direction.name}" (directionId ${input.direction.id}).`,
+    `Locked Content Direction description: ${input.direction.description || "(no description available)"}`,
+    "Do not switch to a different Content Direction. The Content Direction tag, hook, angle, format, and platform are the only fields; never write a full script, outline, caption, or body copy.",
+    "The idea must be new compared with the recent ideas below and must not repeat them.",
+    "Each card names exactly one best-fit platform from the Creator's selected platforms. Spread replacements across the selected platforms while honoring the platform that best fits the idea.",
+    "Each card has one suggested format from the fixed vocabulary supported by its platform:",
+    platformFormatLines,
+    "",
+    "Onboarding Questions:",
+    questionLines,
+    "",
+    `Question 5: ${Q5_PROMPT}`,
+    `Selected platforms: ${input.platforms.length > 0 ? input.platforms.join(", ") : "(not specified)"}`,
+    `Primary goal: ${goalLabel}`,
+    `Additional notes: ${input.answers.notes || "(none)"}`,
+    "",
+    "Active Content Directions snapshot (for context; the card must stay in the locked direction):",
+    directionLines || "(none)",
+    "",
+    "Recent Published, Rejected, or current ideas (avoid repeating these):",
+    historyLines,
+    "",
+    "Recently excluded hooks:",
+    excludedLines,
+    "",
+    'Respond with JSON only in the shape {"card":{"directionId":"...","directionName":"...","hook":"...","angle":"...","format":"Short video","platform":"Instagram"}}.',
+    `directionName must equal "${input.direction.name}". format must be one of: ${FORMATS.join(", ")}. platform must be one of: ${platforms.join(", ")}.`,
+  ].join("\n");
 }
 
 export function buildDeckPrompt(input: GenerateDeckInput): string {
@@ -511,6 +609,134 @@ export class GeminiContentProvider implements ContentProvider {
           : {}),
       };
     });
+  }
+
+  async generateReplacement(
+    input: GenerateReplacementInput,
+  ): Promise<GeneratedIdeaCard> {
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new GenerationError(
+        "Gemini is not configured. Set GEMINI_API_KEY to generate a replacement Content Idea.",
+      );
+    }
+
+    const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`;
+    const body = JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: buildReplacementPrompt(input) }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: REPLACEMENT_RESPONSE_SCHEMA,
+        temperature: 0.8,
+      },
+    });
+
+    const controller =
+      this.timeoutMs > 0 ? new AbortController() : undefined;
+    const timeout = controller
+      ? setTimeout(() => controller.abort(), this.timeoutMs)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body,
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError")
+      ) {
+        throw new TransientGenerationError(
+          "Gemini timed out while generating a replacement Content Idea.",
+        );
+      }
+      throw new TransientGenerationError(
+        "Could not reach Gemini to generate a replacement Content Idea.",
+      );
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const rawBody = await response.text().catch(() => "");
+      throw geminiErrorFromHttpResponse(response.status, rawBody);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned an unreadable replacement Content Idea response.",
+      );
+    }
+
+    const text = extractGeminiText(payload);
+    if (!text.trim()) {
+      throw new TransientGenerationError(
+        "Gemini returned an empty replacement Content Idea response.",
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripJsonCodeFence(text));
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned a replacement Content Idea that was not valid JSON.",
+      );
+    }
+
+    const card =
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>).card
+        : undefined;
+    if (
+      card === null ||
+      typeof card !== "object" ||
+      Array.isArray(card)
+    ) {
+      throw new TransientGenerationError(
+        "Gemini returned an unexpected replacement Content Idea shape.",
+      );
+    }
+    const candidate = card as Record<string, unknown>;
+    if (
+      typeof candidate.hook !== "string" ||
+      typeof candidate.angle !== "string" ||
+      (typeof candidate.directionName !== "string" &&
+        typeof candidate.directionId !== "string") ||
+      typeof candidate.format !== "string" ||
+      typeof candidate.platform !== "string"
+    ) {
+      throw new TransientGenerationError(
+        "Gemini returned a replacement Content Idea without the required fields.",
+      );
+    }
+    return {
+      ...(typeof candidate.directionId === "string"
+        ? { directionId: candidate.directionId }
+        : {}),
+      ...(typeof candidate.directionName === "string"
+        ? { directionName: candidate.directionName }
+        : {}),
+      hook: candidate.hook,
+      angle: candidate.angle,
+      format: candidate.format,
+      platform: candidate.platform,
+    };
   }
 
   async suggestWeeklyQuota(

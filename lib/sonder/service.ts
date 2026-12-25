@@ -4,6 +4,7 @@ import {
   GenerationError,
   NotFoundError,
   QuotaExhaustedError,
+  RejectLimitReachedError,
   TransientGenerationError,
   ValidationError,
 } from "./errors";
@@ -15,6 +16,7 @@ import {
   type ContentProvider,
   type DirectionProposalInput,
   type GenerateDeckInput,
+  type GenerateReplacementInput,
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type { SonderRepository } from "./repository";
@@ -26,6 +28,7 @@ import {
 import {
   MAX_CONTENT_DIRECTIONS,
   MAX_DECK_CARDS,
+  MAX_FRESH_REJECTIONS_PER_DAY,
   MIN_CONTENT_DIRECTIONS,
   WEEKLY_QUOTA_MAX,
   WEEKLY_QUOTA_MIN,
@@ -38,8 +41,10 @@ import {
   type DayOutcome,
   type Deck,
   type IdeaCard,
+  type IdeaSnapshot,
   type LanguagePreference,
   type OnboardingAnswers,
+  type RejectionEvent,
   type SessionUser,
   type WeeklyQuotaSuggestion,
 } from "./types";
@@ -97,8 +102,21 @@ export type TodayState = {
   lockDisabledReason: string | null;
   canSkip: boolean;
   skipDisabledReason: string | null;
+  canReject: boolean;
+  rejectDisabledReason: string | null;
+  freshRejectionsUsed: number;
+  freshRejectionsRemaining: number;
+  rejectionEvents: RejectionEvent[];
   directions: ContentDirection[];
   profile: CreatorProfile;
+};
+
+export type RejectIdeaInput = {
+  commitmentId: string;
+};
+
+export type RejectIdeaResult = TodayState & {
+  rejectionEvent: RejectionEvent;
 };
 
 export type LockIdeaInput = {
@@ -128,6 +146,12 @@ type NormalizedDeckCard = {
 
 const PERSISTENT_DECK_FAILURE_MESSAGE =
   "Sonder couldn't generate today's Deck right now. Please try again.";
+
+const PERSISTENT_REJECTION_FAILURE_MESSAGE =
+  "Sonder couldn't generate a replacement Content Idea right now. Your current Content Idea is still locked — please try again.";
+
+const REJECT_LIMIT_REASON =
+  "You've reached today's limit of 5 fresh replacement ideas. You can still mark Published or Skip today.";
 
 const DEFAULT_RETRY_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 250;
@@ -191,17 +215,153 @@ function skipAvailability(
   return { canSkip: true, skipDisabledReason: null };
 }
 
+function ideaSnapshotFromCard(card: IdeaCard): IdeaSnapshot {
+  return {
+    directionName: card.directionName,
+    hook: card.hook,
+    angle: card.angle,
+    format: card.format,
+    platform: card.platform,
+  };
+}
+
+function lockedDirectionName(commitment: Commitment): string {
+  return (
+    commitment.directionSnapshot.name ||
+    commitment.ideaSnapshot.directionName ||
+    ""
+  );
+}
+
+function cachedRejectionCandidates(
+  cards: IdeaCard[],
+  commitment: Commitment,
+): IdeaCard[] {
+  const directionName = lockedDirectionName(commitment);
+  return sortCardsByPosition(cards).filter(
+    (card) =>
+      card.id !== commitment.ideaCardId &&
+      card.deckId === commitment.deckId &&
+      card.state === "available" &&
+      card.directionId === commitment.directionId &&
+      (directionName.length === 0 || card.directionName === directionName),
+  );
+}
+
+/**
+ * Deterministic "next" cached card: the closest same-direction available card
+ * by position after the current idea, wrapping around to the first available.
+ */
+function nextCachedRejectionCard(
+  cards: IdeaCard[],
+  commitment: Commitment,
+): IdeaCard | null {
+  const candidates = cachedRejectionCandidates(cards, commitment);
+  if (candidates.length === 0) return null;
+  const current = cards.find((card) => card.id === commitment.ideaCardId);
+  if (current) {
+    const after = candidates.find((card) => card.position > current.position);
+    if (after) return after;
+  }
+  return candidates[0];
+}
+
+function freshRejectionsUsed(cards: IdeaCard[]): number {
+  return cards.filter((card) => card.isFresh).length;
+}
+
+function rejectAvailability(
+  commitment: Commitment | null,
+  dayOutcome: DayOutcome | null,
+  now: Date,
+  cards: IdeaCard[],
+): Pick<
+  TodayState,
+  | "canReject"
+  | "rejectDisabledReason"
+  | "freshRejectionsUsed"
+  | "freshRejectionsRemaining"
+> {
+  const freshUsed = freshRejectionsUsed(cards);
+  const freshRemaining = Math.max(
+    0,
+    MAX_FRESH_REJECTIONS_PER_DAY - freshUsed,
+  );
+  if (!commitment) {
+    return {
+      canReject: false,
+      rejectDisabledReason: "Lock a Content Idea before rejecting it.",
+      freshRejectionsUsed: freshUsed,
+      freshRejectionsRemaining: freshRemaining,
+    };
+  }
+  if (dayOutcome) {
+    return {
+      canReject: false,
+      rejectDisabledReason:
+        "Today is already resolved. Rejecting is available again tomorrow.",
+      freshRejectionsUsed: freshUsed,
+      freshRejectionsRemaining: freshRemaining,
+    };
+  }
+  if (commitment.status !== "active") {
+    return {
+      canReject: false,
+      rejectDisabledReason:
+        "Today's Commitment is closed. Rejecting is available again tomorrow.",
+      freshRejectionsUsed: freshUsed,
+      freshRejectionsRemaining: freshRemaining,
+    };
+  }
+  const deadlineMs = Date.parse(commitment.deadlineAt);
+  if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+    return {
+      canReject: false,
+      rejectDisabledReason:
+        "Today's Deadline has passed. Rejecting is available again tomorrow.",
+      freshRejectionsUsed: freshUsed,
+      freshRejectionsRemaining: freshRemaining,
+    };
+  }
+  if (
+    nextCachedRejectionCard(cards, commitment) !== null ||
+    freshRemaining > 0
+  ) {
+    return {
+      canReject: true,
+      rejectDisabledReason: null,
+      freshRejectionsUsed: freshUsed,
+      freshRejectionsRemaining: freshRemaining,
+    };
+  }
+  return {
+    canReject: false,
+    rejectDisabledReason: REJECT_LIMIT_REASON,
+    freshRejectionsUsed: freshUsed,
+    freshRejectionsRemaining: 0,
+  };
+}
+
 function todayAvailability(
   commitment: Commitment | null,
   dayOutcome: DayOutcome | null,
   now: Date,
+  cards: IdeaCard[],
 ): Pick<
   TodayState,
-  "canLock" | "lockDisabledReason" | "canSkip" | "skipDisabledReason"
+  | "canLock"
+  | "lockDisabledReason"
+  | "canSkip"
+  | "skipDisabledReason"
+  | "canReject"
+  | "rejectDisabledReason"
+  | "freshRejectionsUsed"
+  | "freshRejectionsRemaining"
 > {
   return {
     ...lockAvailability(commitment, dayOutcome),
     ...skipAvailability(commitment, dayOutcome, now),
+    ...rejectAvailability(commitment, dayOutcome, now, cards),
   };
 }
 
@@ -837,6 +997,151 @@ export function createSonderService(deps: SonderServiceDeps) {
     });
   }
 
+  function normalizeReplacementCard(
+    raw: unknown,
+    params: {
+      commitment: Commitment;
+      lockedDirection: { id: string; name: string; description: string };
+      selected: string[];
+      existingCards: IdeaCard[];
+    },
+  ): NormalizedDeckCard {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new TransientGenerationError(
+        "The model returned a malformed replacement Content Idea.",
+      );
+    }
+    const candidate = raw as Record<string, unknown>;
+    const rawDirectionId =
+      typeof candidate.directionId === "string"
+        ? candidate.directionId.trim()
+        : "";
+    const rawDirectionName =
+      typeof candidate.directionName === "string"
+        ? candidate.directionName.trim()
+        : "";
+    if (!rawDirectionId && !rawDirectionName) {
+      throw new TransientGenerationError(
+        "The model returned a replacement Content Idea without the locked Content Direction.",
+      );
+    }
+    if (rawDirectionId && rawDirectionId !== params.lockedDirection.id) {
+      throw new TransientGenerationError(
+        "The model returned a replacement Content Idea for a different Content Direction.",
+      );
+    }
+    if (
+      rawDirectionName &&
+      rawDirectionName.toLowerCase() !==
+        params.lockedDirection.name.trim().toLowerCase()
+    ) {
+      throw new TransientGenerationError(
+        "The model returned a replacement Content Idea for a different Content Direction.",
+      );
+    }
+    if (
+      typeof candidate.hook !== "string" ||
+      candidate.hook.trim().length === 0 ||
+      typeof candidate.angle !== "string" ||
+      candidate.angle.trim().length === 0
+    ) {
+      throw new TransientGenerationError(
+        "The model returned a replacement Content Idea without a hook or angle.",
+      );
+    }
+
+    const platforms = params.selected.length > 0 ? params.selected : ["Other"];
+    const providerPlatform =
+      typeof candidate.platform === "string"
+        ? candidate.platform.trim()
+        : "";
+    let platform = platforms.find(
+      (item) => item.toLowerCase() === providerPlatform.toLowerCase(),
+    );
+    if (!platform) {
+      const platformUsage = new Map<string, number>();
+      for (const card of params.existingCards) {
+        platformUsage.set(
+          card.platform,
+          (platformUsage.get(card.platform) ?? 0) + 1,
+        );
+      }
+      platform = [...platforms].sort(
+        (a, b) =>
+          (platformUsage.get(a) ?? 0) - (platformUsage.get(b) ?? 0) ||
+          platforms.indexOf(a) - platforms.indexOf(b),
+      )[0];
+    }
+
+    const allowedFormats = formatsForPlatform(platform);
+    const providerFormat =
+      typeof candidate.format === "string" ? candidate.format.trim() : "";
+    let format: ContentFormat;
+    if (allowedFormats.includes(providerFormat as ContentFormat)) {
+      format = providerFormat as ContentFormat;
+    } else {
+      const platformFormatUsage = params.existingCards.filter(
+        (card) => card.platform === platform,
+      ).length;
+      format = allowedFormats[platformFormatUsage % allowedFormats.length];
+    }
+
+    return {
+      directionId: params.commitment.directionId,
+      directionName: params.lockedDirection.name,
+      hook: candidate.hook.trim(),
+      angle: candidate.angle.trim(),
+      format,
+      platform,
+    };
+  }
+
+  async function composeTodayState(params: {
+    profile: CreatorProfile;
+    timezone: string;
+    directions: ContentDirection[];
+    now: Date;
+    localDay: string;
+    deck: Deck | null;
+    cards: IdeaCard[];
+    commitment: Commitment | null;
+    dayOutcome: DayOutcome | null;
+  }): Promise<TodayState> {
+    const {
+      profile,
+      timezone,
+      directions,
+      now,
+      localDay,
+      deck,
+      cards,
+      commitment,
+      dayOutcome,
+    } = params;
+    const rejectionEvents = await repo.listRejectionEvents(profile.id, {
+      localDay,
+    });
+    const rejectionCards =
+      commitment && deck?.id !== commitment.deckId
+        ? sortCardsByPosition(
+            await repo.listIdeaCards(profile.id, commitment.deckId),
+          )
+        : cards;
+    return {
+      localDay,
+      timezone,
+      now: now.toISOString(),
+      deck,
+      cards,
+      commitment,
+      dayOutcome,
+      ...todayAvailability(commitment, dayOutcome, now, rejectionCards),
+      rejectionEvents,
+      directions,
+      profile,
+    };
+  }
+
   async function loadTodayState(
     profile: CreatorProfile,
     timezone: string,
@@ -857,18 +1162,17 @@ export function createSonderService(deps: SonderServiceDeps) {
       repo.getCommitmentForLocalDay(profile.id, localDay),
       repo.getDayOutcomeForLocalDay(profile.id, localDay),
     ]);
-    return {
-      localDay,
+    return composeTodayState({
+      profile,
       timezone,
-      now: now.toISOString(),
+      directions,
+      now,
+      localDay,
       deck,
       cards,
       commitment,
       dayOutcome,
-      ...todayAvailability(commitment, dayOutcome, now),
-      directions,
-      profile,
-    };
+    });
   }
 
   async function getTodayState(
@@ -938,18 +1242,17 @@ export function createSonderService(deps: SonderServiceDeps) {
         repo.getCommitmentForLocalDay(creatorId, localDay),
         repo.getDayOutcomeForLocalDay(creatorId, localDay),
       ]);
-      return {
-        localDay,
+      return composeTodayState({
+        profile,
         timezone,
-        now: now.toISOString(),
+        directions,
+        now,
+        localDay,
         deck: cached,
         cards,
         commitment,
         dayOutcome,
-        ...todayAvailability(commitment, dayOutcome, now),
-        directions,
-        profile,
-      };
+      });
     }
 
     const input: GenerateDeckInput = {
@@ -1022,18 +1325,17 @@ export function createSonderService(deps: SonderServiceDeps) {
             repo.getCommitmentForLocalDay(creatorId, localDay),
             repo.getDayOutcomeForLocalDay(creatorId, localDay),
           ]);
-          return {
-            localDay,
+          return composeTodayState({
+            profile,
             timezone,
-            now: generatedAt,
+            directions,
+            now: new Date(generatedAt),
+            localDay,
             deck: raced,
             cards: racedCards,
             commitment,
             dayOutcome,
-            ...todayAvailability(commitment, dayOutcome, now),
-            directions,
-            profile,
-          };
+          });
         }
       }
       throw error;
@@ -1043,18 +1345,17 @@ export function createSonderService(deps: SonderServiceDeps) {
       repo.getCommitmentForLocalDay(creatorId, localDay),
       repo.getDayOutcomeForLocalDay(creatorId, localDay),
     ]);
-    return {
-      localDay,
+    return composeTodayState({
+      profile,
       timezone,
-      now: generatedAt,
+      directions,
+      now,
+      localDay,
       deck,
       cards,
       commitment,
       dayOutcome,
-      ...todayAvailability(commitment, dayOutcome, now),
-      directions,
-      profile,
-    };
+    });
   }
 
   async function getActiveCommitment(
@@ -1209,6 +1510,244 @@ export function createSonderService(deps: SonderServiceDeps) {
 
     const directions = await getActiveDirections(creatorId);
     return loadTodayState(profile, timezone, directions, now);
+  }
+
+  async function rejectIdea(
+    creatorId: string,
+    input: RejectIdeaInput,
+  ): Promise<RejectIdeaResult> {
+    const profile = await requireProfile(creatorId);
+    if (!profile.onboardedAt) {
+      throw new ValidationError(
+        "Complete onboarding before rejecting a Content Idea.",
+      );
+    }
+    const commitmentId =
+      typeof input?.commitmentId === "string"
+        ? input.commitmentId.trim()
+        : "";
+    if (!commitmentId) {
+      throw new ValidationError(
+        "A Commitment id is required to reject a Content Idea.",
+      );
+    }
+
+    const commitment = await repo.getCommitment(creatorId, commitmentId);
+    if (!commitment) {
+      throw new NotFoundError("Commitment not found.");
+    }
+    if (commitment.status !== "active") {
+      throw new DayFinalizedError(
+        "This Commitment is already resolved and cannot be changed.",
+      );
+    }
+
+    const now = clock();
+    const deadlineMs = Date.parse(commitment.deadlineAt);
+    if (!Number.isFinite(deadlineMs) || now.getTime() >= deadlineMs) {
+      throw new DayFinalizedError(
+        "This Local Day is already finalized. A Content Idea cannot be rejected after its Deadline.",
+      );
+    }
+
+    const existingOutcome = await repo.getDayOutcomeForLocalDay(
+      creatorId,
+      commitment.localDay,
+    );
+    if (existingOutcome) {
+      throw new DayFinalizedError(
+        "This Local Day is already resolved and cannot be changed.",
+      );
+    }
+
+    const cards = await repo.listIdeaCards(creatorId, commitment.deckId);
+    const currentCard = cards.find(
+      (card) => card.id === commitment.ideaCardId,
+    );
+    if (!currentCard) {
+      throw new NotFoundError("Content Idea not found.");
+    }
+
+    const nowIso = now.toISOString();
+    const cachedReplacement = nextCachedRejectionCard(cards, commitment);
+    let replacementCard: IdeaCard;
+    let isFreshReplacement = false;
+
+    if (cachedReplacement) {
+      replacementCard = {
+        ...cachedReplacement,
+        state: "locked",
+        updatedAt: nowIso,
+      };
+    } else {
+      const freshUsed = freshRejectionsUsed(cards);
+      if (freshUsed >= MAX_FRESH_REJECTIONS_PER_DAY) {
+        throw new RejectLimitReachedError(REJECT_LIMIT_REASON);
+      }
+
+      const activeDirections = await getActiveDirections(creatorId);
+      const lockedName = lockedDirectionName(commitment);
+      const lockedDirection =
+        activeDirections.find(
+          (direction) => direction.id === commitment.directionId,
+        ) ??
+        ({
+          id: commitment.directionId,
+          name: lockedName,
+          description: "",
+        } as ContentDirection);
+      const directionsSnapshot = activeDirections.some(
+        (direction) => direction.id === lockedDirection.id,
+      )
+        ? activeDirections.map((direction) => ({
+            id: direction.id,
+            name: direction.name,
+            description: direction.description,
+          }))
+        : [
+            {
+              id: lockedDirection.id,
+              name: lockedDirection.name,
+              description: lockedDirection.description,
+            },
+            ...activeDirections.map((direction) => ({
+              id: direction.id,
+              name: direction.name,
+              description: direction.description,
+            })),
+          ];
+      const excludedHooks = cards.map((card) => card.hook);
+      const replacementInput: GenerateReplacementInput = {
+        answers: profile.answers,
+        language: effectiveLanguage(profile.language, profile.answers),
+        directions: directionsSnapshot,
+        direction: {
+          id: lockedDirection.id,
+          name: lockedDirection.name,
+          description: lockedDirection.description,
+        },
+        platforms: selectedPlatforms(profile.answers),
+        goal: profile.answers.goal,
+        recentHistory: cards.map((card) => ({
+          hook: card.hook,
+          directionName: card.directionName,
+        })),
+        excludedHooks,
+      };
+
+      const normalized = await withGenerationRetry(async () => {
+        const generated = await provider.generateReplacement(replacementInput);
+        return normalizeReplacementCard(generated, {
+          commitment,
+          lockedDirection: {
+            id: lockedDirection.id,
+            name: lockedDirection.name,
+            description: lockedDirection.description,
+          },
+          selected: replacementInput.platforms,
+          existingCards: cards,
+        });
+      }, PERSISTENT_REJECTION_FAILURE_MESSAGE);
+
+      const maxPosition = cards.reduce(
+        (max, card) => Math.max(max, card.position),
+        -1,
+      );
+      replacementCard = {
+        id: ids(),
+        deckId: commitment.deckId,
+        creatorId,
+        directionId: commitment.directionId,
+        directionName: lockedDirection.name,
+        hook: normalized.hook,
+        angle: normalized.angle,
+        format: normalized.format,
+        platform: normalized.platform,
+        position: maxPosition + 1,
+        embedding: null,
+        state: "locked",
+        isFresh: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      isFreshReplacement = true;
+    }
+
+    const rejectedCard: IdeaCard = {
+      ...currentCard,
+      state: "rejected",
+      updatedAt: nowIso,
+    };
+    const updatedCommitment: Commitment = {
+      ...commitment,
+      ideaCardId: replacementCard.id,
+      ideaSnapshot: ideaSnapshotFromCard(replacementCard),
+      updatedAt: nowIso,
+    };
+    const event: RejectionEvent = {
+      id: ids(),
+      creatorId,
+      commitmentId: commitment.id,
+      rejectedCardId: currentCard.id,
+      replacementCardId: replacementCard.id,
+      rejectedIdeaSnapshot: ideaSnapshotFromCard(currentCard),
+      createdAt: nowIso,
+    };
+
+    let freshInserted = false;
+    let rejectedUpdated = false;
+    let replacementUpdated = false;
+    let commitmentUpdated = false;
+    try {
+      if (isFreshReplacement) {
+        await repo.insertIdeaCard(replacementCard);
+        freshInserted = true;
+      }
+      await repo.updateIdeaCard(rejectedCard);
+      rejectedUpdated = true;
+      if (!isFreshReplacement) {
+        await repo.updateIdeaCard(replacementCard);
+        replacementUpdated = true;
+      }
+      await repo.updateCommitment(updatedCommitment);
+      commitmentUpdated = true;
+      await repo.insertRejectionEvent(event);
+    } catch (error) {
+      if (commitmentUpdated) {
+        try {
+          await repo.updateCommitment(commitment);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      if (replacementUpdated && cachedReplacement) {
+        try {
+          await repo.updateIdeaCard(cachedReplacement);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      if (rejectedUpdated) {
+        try {
+          await repo.updateIdeaCard(currentCard);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      if (freshInserted) {
+        try {
+          await repo.deleteIdeaCard(creatorId, replacementCard.id);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      throw error;
+    }
+
+    const timezone = resolveTimezone(profile);
+    const directions = await getActiveDirections(creatorId);
+    const today = await loadTodayState(profile, timezone, directions, now);
+    return { ...today, rejectionEvent: event };
   }
 
   async function publishCommitment(
@@ -1437,6 +1976,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     getActiveCommitment,
     startDeck,
     lockIdea,
+    rejectIdea,
     publishCommitment,
     skipDay,
     updateLastViewedIndex,

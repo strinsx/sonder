@@ -3,6 +3,7 @@ import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
+  ListRejectionEventsOptions,
   SonderRepository,
 } from "./repository";
 import type {
@@ -12,6 +13,7 @@ import type {
   DayOutcome,
   Deck,
   IdeaCard,
+  RejectionEvent,
 } from "./types";
 
 function clone<T>(value: T): T {
@@ -25,6 +27,7 @@ export class MemoryRepository implements SonderRepository {
   private readonly ideaCards = new Map<string, IdeaCard>();
   private readonly commitments = new Map<string, Commitment>();
   private readonly dayOutcomes = new Map<string, DayOutcome>();
+  private readonly rejectionEvents = new Map<string, RejectionEvent>();
 
   async getProfile(creatorId: string): Promise<CreatorProfile | null> {
     const profile = this.profiles.get(creatorId);
@@ -150,6 +153,27 @@ export class MemoryRepository implements SonderRepository {
       .map(clone);
   }
 
+  async insertIdeaCard(card: IdeaCard): Promise<IdeaCard> {
+    const deck = this.decks.get(card.deckId);
+    if (!deck || deck.creatorId !== card.creatorId) {
+      throw new NotFoundError("Deck not found.");
+    }
+    if (this.ideaCards.has(card.id)) {
+      throw new ConflictError(
+        "Content Ideas must have unique ids within a Deck.",
+      );
+    }
+    for (const other of this.ideaCards.values()) {
+      if (other.deckId === card.deckId && other.position === card.position) {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+    }
+    this.ideaCards.set(card.id, clone(card));
+    return clone(card);
+  }
+
   async updateIdeaCard(card: IdeaCard): Promise<IdeaCard> {
     const existing = this.ideaCards.get(card.id);
     if (!existing || existing.creatorId !== card.creatorId) {
@@ -168,6 +192,14 @@ export class MemoryRepository implements SonderRepository {
     }
     this.ideaCards.set(card.id, clone(card));
     return clone(card);
+  }
+
+  async deleteIdeaCard(creatorId: string, cardId: string): Promise<void> {
+    const existing = this.ideaCards.get(cardId);
+    if (!existing || existing.creatorId !== creatorId) {
+      throw new NotFoundError("Content Idea not found.");
+    }
+    this.ideaCards.delete(cardId);
   }
 
   async insertDeckWithCards(deck: Deck, cards: IdeaCard[]): Promise<void> {
@@ -402,6 +434,44 @@ export class MemoryRepository implements SonderRepository {
     return clone(outcome);
   }
 
+  async insertRejectionEvent(
+    event: RejectionEvent,
+  ): Promise<RejectionEvent> {
+    if (this.rejectionEvents.has(event.id)) {
+      throw new ConflictError("A Rejection event with this id already exists.");
+    }
+    this.rejectionEvents.set(event.id, clone(event));
+    return clone(event);
+  }
+
+  async listRejectionEvents(
+    creatorId: string,
+    options: ListRejectionEventsOptions = {},
+  ): Promise<RejectionEvent[]> {
+    const events = [...this.rejectionEvents.values()].filter((event) => {
+      if (event.creatorId !== creatorId) return false;
+      if (
+        options.commitmentId !== undefined &&
+        event.commitmentId !== options.commitmentId
+      ) {
+        return false;
+      }
+      if (options.localDay !== undefined) {
+        const commitment = this.commitments.get(event.commitmentId);
+        if (!commitment || commitment.localDay !== options.localDay) {
+          return false;
+        }
+      }
+      return true;
+    });
+    return events
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      )
+      .map(clone);
+  }
+
   clear(): void {
     this.profiles.clear();
     this.contentDirections.clear();
@@ -409,5 +479,6 @@ export class MemoryRepository implements SonderRepository {
     this.ideaCards.clear();
     this.commitments.clear();
     this.dayOutcomes.clear();
+    this.rejectionEvents.clear();
   }
 }

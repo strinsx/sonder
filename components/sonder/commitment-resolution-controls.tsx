@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   SkipForward,
   WifiOff,
+  XCircle,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -66,14 +67,26 @@ export function CommitmentResolutionControls({
   commitment,
   pending,
   error,
+  canReject,
+  rejectDisabledReason,
+  freshRejectionsUsed,
+  freshRejectionsRemaining,
+  rejectionCount,
   onPublish,
+  onReject,
   onSkip,
   errorTestId,
 }: {
   commitment: Commitment;
-  pending: "published" | "skipped" | null;
+  pending: "published" | "skipped" | "rejected" | null;
   error: ResolutionFailure | null;
+  canReject: boolean;
+  rejectDisabledReason: string | null;
+  freshRejectionsUsed: number;
+  freshRejectionsRemaining: number;
+  rejectionCount: number;
   onPublish: (noteOrLink: string) => void | Promise<void>;
+  onReject: () => void | Promise<void>;
   onSkip: () => void | Promise<void>;
   errorTestId?: string;
 }) {
@@ -133,6 +146,23 @@ export function CommitmentResolutionControls({
         <Button
           type="button"
           variant="outline"
+          data-testid="reject-idea-button"
+          aria-label="Reject Content Idea"
+          aria-busy={pending === "rejected" || undefined}
+          disabled={busy || !canReject}
+          onClick={() => void onReject()}
+          className="h-10 rounded-xl border-primary/45 bg-background px-4 text-sm font-medium text-foreground hover:bg-primary/10 disabled:border-border disabled:opacity-50"
+        >
+          {pending === "rejected" ? (
+            <Spinner aria-hidden="true" className="size-4 text-primary" />
+          ) : (
+            <XCircle aria-hidden="true" className="size-4 text-primary" />
+          )}
+          {pending === "rejected" ? "Rejecting..." : "Reject idea"}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
           data-testid="commitment-skip-button"
           aria-label="Skip today"
           aria-busy={pending === "skipped" || undefined}
@@ -148,10 +178,41 @@ export function CommitmentResolutionControls({
           {pending === "skipped" ? "Skipping..." : "Skip today"}
         </Button>
       </div>
+      <div className="space-y-1">
+        {!canReject && rejectDisabledReason ? (
+          <p
+            data-testid="reject-disabled-reason"
+            className="text-[11px] leading-relaxed text-muted-foreground"
+          >
+            {rejectDisabledReason}
+          </p>
+        ) : (
+          <p
+            data-testid="reject-status"
+            data-fresh-rejections-used={freshRejectionsUsed}
+            data-fresh-rejections-remaining={freshRejectionsRemaining}
+            className="text-[11px] leading-relaxed text-muted-foreground"
+          >
+            {freshRejectionsRemaining > 0
+              ? `Fresh replacements left today: ${freshRejectionsRemaining} of 5`
+              : "Fresh replacement limit reached for today"}
+          </p>
+        )}
+        {rejectionCount > 0 ? (
+          <p
+            data-testid="rejection-count"
+            className="text-[11px] font-medium text-primary"
+          >
+            {rejectionCount} {rejectionCount === 1 ? "idea" : "ideas"} rejected
+            today
+          </p>
+        ) : null}
+      </div>
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Published is one tap on the honor system and counts toward your Weekly
-        Quota. Skipped closes today without publishing. Both are final at local
-        midnight.
+        Reject swaps in another Content Idea from the same Content Direction
+        without moving your Deadline. Published is one tap on the honor system
+        and counts toward your Weekly Quota. Skipped closes today without
+        publishing. Published and Skipped are final at local midnight.
       </p>
     </div>
   );

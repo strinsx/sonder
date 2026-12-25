@@ -191,6 +191,46 @@ export async function lockIdeaAction(
   }
 }
 
+export async function rejectIdeaAction(
+  commitmentId: unknown,
+): Promise<ActionResult<TodayState>> {
+  const user = await requireUser();
+
+  try {
+    if (
+      typeof commitmentId !== "string" ||
+      commitmentId.trim().length === 0
+    ) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "A Commitment id is required to reject this Content Idea.",
+      };
+    }
+
+    const service = await getSonderService();
+    await service.ensureProfile(user);
+    const state = await service.rejectIdea(user.id, {
+      commitmentId: commitmentId.trim(),
+    });
+    revalidatePath("/today");
+    revalidatePath("/journal");
+    revalidatePath("/analytics");
+    return { ok: true, data: state };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("rejectIdeaAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error:
+        "We could not replace this Content Idea right now. Your current Content Idea is still locked — please try again.",
+    };
+  }
+}
+
 export async function publishCommitmentAction(
   commitmentId: unknown,
   noteOrLink?: unknown,

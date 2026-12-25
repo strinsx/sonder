@@ -10,6 +10,7 @@ import {
   GeminiContentProvider,
   buildDeckPrompt,
   buildDirectionPrompt,
+  buildReplacementPrompt,
   buildWeeklyQuotaPrompt,
   geminiErrorFromHttpResponse,
 } from "@/lib/sonder/gemini";
@@ -17,8 +18,13 @@ import {
   DeterministicContentProvider,
   createContentProvider,
   type DirectionProposalInput,
+  type GenerateReplacementInput,
 } from "@/lib/sonder/providers";
-import type { ContentDirectionDraft } from "@/lib/sonder/types";
+import {
+  FORMATS,
+  formatsForPlatform,
+  type ContentDirectionDraft,
+} from "@/lib/sonder/types";
 
 const INPUT: DirectionProposalInput = {
   answers: {
@@ -464,6 +470,180 @@ describe("GeminiContentProvider", () => {
     );
   });
 
+  it("generates a fresh same-direction replacement through structured JSON with locked-direction guidance", async () => {
+    const captured: {
+      body?: {
+        contents: Array<{ parts: Array<{ text: string }> }>;
+        generationConfig: {
+          responseMimeType: string;
+          responseSchema: {
+            type: string;
+            properties?: {
+              card?: {
+                properties?: Record<string, { enum?: string[] }>;
+                required?: string[];
+              };
+            };
+          };
+        };
+      };
+    } = {};
+    const replacement: GenerateReplacementInput = {
+      answers: INPUT.answers,
+      language: "Spanish",
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      direction: {
+        id: "d2",
+        name: "Detrás del taller",
+        description: DIRECTIONS[1].description,
+      },
+      platforms: ["Instagram", "YouTube", "Substack"],
+      goal: "customers",
+      recentHistory: [
+        { directionName: "Detrás del taller", hook: "Una idea anterior" },
+      ],
+      excludedHooks: ["Una idea anterior", "Otra idea"],
+    };
+    const provider = new GeminiContentProvider({
+      apiKey: "test-gemini-key",
+      fetch: async (_url, init) => {
+        captured.body = JSON.parse(String(init?.body));
+        return geminiResponse(
+          JSON.stringify({
+            card: {
+              directionId: "d2",
+              directionName: "Detrás del taller",
+              hook: "Una idea completamente nueva",
+              angle: "Un ángulo fresco sobre el proceso.",
+              format: "Carousel",
+              platform: "Instagram",
+            },
+          }),
+        );
+      },
+    });
+
+    const result = await provider.generateReplacement(replacement);
+
+    expect(result).toEqual({
+      directionId: "d2",
+      directionName: "Detrás del taller",
+      hook: "Una idea completamente nueva",
+      angle: "Un ángulo fresco sobre el proceso.",
+      format: "Carousel",
+      platform: "Instagram",
+    });
+    expect(captured.body?.generationConfig.responseMimeType).toBe(
+      "application/json",
+    );
+    const schema = captured.body?.generationConfig.responseSchema;
+    expect(schema?.properties?.card?.required).toEqual([
+      "directionName",
+      "hook",
+      "angle",
+      "format",
+      "platform",
+    ]);
+    expect(schema?.properties?.card?.properties?.format?.enum).toEqual([
+      ...FORMATS,
+    ]);
+    const prompt = captured.body?.contents[0].parts[0].text ?? "";
+    expect(prompt).toBe(buildReplacementPrompt(replacement));
+    expect(prompt).toContain("Spanish");
+    expect(prompt).toContain("I teach ceramicists how to price their work.");
+    expect(prompt).toContain("Detrás del taller");
+    expect(prompt).toContain("Instagram, YouTube, Substack");
+    expect(prompt).toContain("attracting customers");
+    expect(prompt).toContain("Una idea anterior");
+    expect(prompt).toContain("Otra idea");
+    expect(prompt).toContain("Do not switch to a different Content Direction");
+    expect(prompt).toContain("never write a full script");
+  });
+
+  it("requires a Gemini API key and maps invalid replacement output to transient errors", async () => {
+    delete process.env.GEMINI_API_KEY;
+    const replacement: GenerateReplacementInput = {
+      answers: INPUT.answers,
+      language: "Spanish",
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      direction: {
+        id: "d1",
+        name: "Precios con confianza",
+        description: DIRECTIONS[0].description,
+      },
+      platforms: ["Instagram"],
+      goal: "customers",
+    };
+    const noKey = new GeminiContentProvider({
+      fetch: async () => {
+        throw new Error("fetch should not be called");
+      },
+    });
+    await expect(
+      noKey.generateReplacement(replacement),
+    ).rejects.toBeInstanceOf(GenerationError);
+
+    const invalidShape = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => geminiResponse(JSON.stringify({ cards: [] })),
+    });
+    await expect(
+      invalidShape.generateReplacement(replacement),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
+
+    const missingFields = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () =>
+        geminiResponse(
+          JSON.stringify({
+            card: {
+              directionName: "Precios con confianza",
+              hook: "Hook",
+            },
+          }),
+        ),
+    });
+    await expect(
+      missingFields.generateReplacement(replacement),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
+
+    const quota = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              status: "RESOURCE_EXHAUSTED",
+              message:
+                "You exceeded your current quota, please check your plan and billing details.",
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+    });
+    await expect(
+      quota.generateReplacement(replacement),
+    ).rejects.toBeInstanceOf(QuotaExhaustedError);
+
+    const network = new GeminiContentProvider({
+      apiKey: "key",
+      fetch: async () => {
+        throw new TypeError("network down");
+      },
+    });
+    await expect(
+      network.generateReplacement(replacement),
+    ).rejects.toBeInstanceOf(TransientGenerationError);
+  });
+
   it("builds a localized prompt including every onboarding input", () => {
     const prompt = buildDirectionPrompt({
       ...INPUT,
@@ -498,6 +678,46 @@ describe("DeterministicContentProvider and runtime provider selection", () => {
       expect(direction.description.trim().length).toBeGreaterThan(0);
     }
     expect(english).not.toEqual(first);
+  });
+
+  it("produces a deterministic localized fresh same-direction replacement from selected platforms and allowed formats", async () => {
+    const provider = new DeterministicContentProvider();
+    const input: GenerateReplacementInput = {
+      answers: INPUT.answers,
+      language: "Spanish",
+      directions: DIRECTIONS.map((direction, index) => ({
+        id: `d${index + 1}`,
+        name: direction.name,
+        description: direction.description,
+      })),
+      direction: {
+        id: "d2",
+        name: "Detrás del taller",
+        description: DIRECTIONS[1].description,
+      },
+      platforms: ["Instagram", "YouTube", "Substack"],
+      goal: "customers",
+      recentHistory: [
+        {
+          directionName: "Detrás del taller",
+          hook: "El hábito de Detrás del taller que ojalá hubiera empezado antes",
+        },
+      ],
+    };
+
+    const first = await provider.generateReplacement(input);
+    const second = await provider.generateReplacement(input);
+
+    expect(first).toEqual(second);
+    expect(first.directionId).toBe("d2");
+    expect(first.directionName).toBe("Detrás del taller");
+    expect(first.hook.trim().length).toBeGreaterThan(0);
+    expect(first.angle.trim().length).toBeGreaterThan(0);
+    expect(first.hook).not.toBe(
+      "El hábito de Detrás del taller que ojalá hubiera empezado antes",
+    );
+    expect(["Instagram", "YouTube", "Substack"]).toContain(first.platform);
+    expect(formatsForPlatform(first.platform!)).toContain(first.format);
   });
 
   it("uses deterministic generation in local mode or when no Gemini key is configured", () => {
