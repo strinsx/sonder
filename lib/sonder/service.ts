@@ -42,7 +42,9 @@ import {
   type ContentFormat,
   type CreatorProfile,
   type DayOutcome,
+  type DayOutcomeValue,
   type Deck,
+  type DirectionSnapshot,
   type IdeaCard,
   type IdeaSnapshot,
   type LanguagePreference,
@@ -146,6 +148,39 @@ export type FinalizationResult = {
 
 export type ScheduledJobsResult = {
   finalization: FinalizationResult;
+};
+
+export type JournalOptions = {
+  timezone?: string;
+  now?: Date;
+};
+
+export type JournalRejection = {
+  id: string;
+  commitmentId: string;
+  rejectedCardId: string;
+  replacementCardId: string;
+  rejectedIdeaSnapshot: IdeaSnapshot;
+  replacementIdeaSnapshot: IdeaSnapshot;
+  replacementDirection: DirectionSnapshot;
+  createdAt: string;
+};
+
+export type JournalRow = {
+  localDay: string;
+  outcome: DayOutcomeValue | null;
+  outcomeAt: string | null;
+  resolvedAt: string | null;
+  commitment: Commitment | null;
+  rejections: JournalRejection[];
+};
+
+export type Journal = {
+  timezone: string;
+  today: string;
+  now: string;
+  onboardedLocalDay: string | null;
+  rows: JournalRow[];
 };
 
 type NormalizedDeckCard = {
@@ -1979,6 +2014,145 @@ export function createSonderService(deps: SonderServiceDeps) {
     return loadTodayState(profile, timezone, directions, now);
   }
 
+  async function finalizeProfileMissedDays(
+    profile: CreatorProfile,
+    now: Date,
+    timezoneOverride?: string,
+  ): Promise<FinalizationResult> {
+    const storedTimezone =
+      profile.timezone && isValidTimeZone(profile.timezone)
+        ? profile.timezone
+        : "UTC";
+    const timezone =
+      timezoneOverride !== undefined && isValidTimeZone(timezoneOverride)
+        ? timezoneOverride
+        : storedTimezone;
+    const onboardedAtMs =
+      profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
+    const startDay =
+      profile.onboardedLocalDay ??
+      (Number.isFinite(onboardedAtMs)
+        ? localDayString(new Date(onboardedAtMs), storedTimezone)
+        : null);
+    if (!startDay) {
+      return {
+        creatorsProcessed: 0,
+        missedDaysCreated: 0,
+        commitmentsMissed: 0,
+      };
+    }
+
+    const finalizedAt = now.toISOString();
+    let missedDaysCreated = 0;
+    let commitmentsMissed = 0;
+    const currentLocalDay = localDayString(now, timezone);
+    const commitments = await repo.listCommitments(profile.id);
+    const outcomes = await repo.listDayOutcomes(profile.id, {
+      fromLocalDay: startDay,
+    });
+    const outcomeByDay = new Map(
+      outcomes.map((outcome) => [outcome.localDay, outcome]),
+    );
+    const pendingActiveDays = new Set<string>();
+
+    for (const commitment of commitments) {
+      if (commitment.status !== "active") continue;
+      const deadlineMs = Date.parse(commitment.deadlineAt);
+      if (!Number.isFinite(deadlineMs)) continue;
+      if (deadlineMs > now.getTime()) {
+        // Travel can move the Local Day past an active Commitment's stored
+        // Local Day before its absolute Deadline. The Deadline still wins.
+        pendingActiveDays.add(commitment.localDay);
+        continue;
+      }
+
+      await repo.updateCommitment({
+        ...commitment,
+        status: "missed",
+        resolvedAt: commitment.deadlineAt,
+        updatedAt: finalizedAt,
+      });
+      commitmentsMissed += 1;
+
+      const cards = await repo.listIdeaCards(profile.id, commitment.deckId);
+      const currentCard = cards.find(
+        (card) => card.id === commitment.ideaCardId,
+      );
+      if (currentCard && currentCard.state !== "missed") {
+        await repo.updateIdeaCard({
+          ...currentCard,
+          state: "missed",
+          updatedAt: finalizedAt,
+        });
+      }
+
+      if (
+        !outcomeByDay.has(commitment.localDay) &&
+        commitment.localDay >= startDay
+      ) {
+        const outcome: DayOutcome = {
+          id: ids(),
+          creatorId: profile.id,
+          localDay: commitment.localDay,
+          outcome: "missed",
+          outcomeAt: commitment.deadlineAt,
+          commitmentId: commitment.id,
+          createdAt: finalizedAt,
+        };
+        try {
+          const inserted = await repo.insertDayOutcome(outcome);
+          outcomeByDay.set(inserted.localDay, inserted);
+          missedDaysCreated += 1;
+        } catch (error) {
+          if (!(error instanceof ConflictError)) throw error;
+          const raced = await repo.getDayOutcomeForLocalDay(
+            profile.id,
+            commitment.localDay,
+          );
+          if (raced) outcomeByDay.set(raced.localDay, raced);
+        }
+      }
+    }
+
+    const yesterday = addLocalDays(currentLocalDay, -1);
+    if (startDay <= yesterday) {
+      for (const localDay of localDaysBetween(startDay, yesterday)) {
+        if (outcomeByDay.has(localDay)) continue;
+        if (pendingActiveDays.has(localDay)) continue;
+        const commitment = commitments.find(
+          (item) => item.localDay === localDay,
+        );
+        const outcome: DayOutcome = {
+          id: ids(),
+          creatorId: profile.id,
+          localDay,
+          outcome: "missed",
+          outcomeAt: finalizedAt,
+          commitmentId: commitment?.id ?? null,
+          createdAt: finalizedAt,
+        };
+        try {
+          const inserted = await repo.insertDayOutcome(outcome);
+          outcomeByDay.set(inserted.localDay, inserted);
+          missedDaysCreated += 1;
+        } catch (error) {
+          if (!(error instanceof ConflictError)) throw error;
+          const raced = await repo.getDayOutcomeForLocalDay(
+            profile.id,
+            localDay,
+          );
+          if (raced) outcomeByDay.set(raced.localDay, raced);
+        }
+      }
+    }
+
+    return {
+      creatorsProcessed: 1,
+      missedDaysCreated,
+      commitmentsMissed,
+    };
+  }
+
   async function finalizeMissedDays(
     nowOverride?: Date,
   ): Promise<FinalizationResult> {
@@ -1986,136 +2160,184 @@ export function createSonderService(deps: SonderServiceDeps) {
     if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
       throw new ValidationError("Finalization time must be a valid Date.");
     }
-    const finalizedAt = now.toISOString();
     const profiles = await repo.listProfiles();
     let creatorsProcessed = 0;
     let missedDaysCreated = 0;
     let commitmentsMissed = 0;
 
     for (const profile of profiles) {
-      const timezone =
-        profile.timezone && isValidTimeZone(profile.timezone)
-          ? profile.timezone
-          : "UTC";
-      const onboardedAtMs =
-        profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
-      const startDay =
-        profile.onboardedLocalDay ??
-        (Number.isFinite(onboardedAtMs)
-          ? localDayString(new Date(onboardedAtMs), timezone)
-          : null);
-      if (!startDay) continue;
-      creatorsProcessed += 1;
-
-      const currentLocalDay = localDayString(now, timezone);
-      const commitments = await repo.listCommitments(profile.id);
-      const outcomes = await repo.listDayOutcomes(profile.id, {
-        fromLocalDay: startDay,
-      });
-      const outcomeByDay = new Map(
-        outcomes.map((outcome) => [outcome.localDay, outcome]),
-      );
-      const pendingActiveDays = new Set<string>();
-
-      for (const commitment of commitments) {
-        if (commitment.status !== "active") continue;
-        const deadlineMs = Date.parse(commitment.deadlineAt);
-        if (!Number.isFinite(deadlineMs)) continue;
-        if (deadlineMs > now.getTime()) {
-          // Travel can move the Local Day past an active Commitment's stored
-          // Local Day before its absolute Deadline. The Deadline still wins.
-          pendingActiveDays.add(commitment.localDay);
-          continue;
-        }
-
-        await repo.updateCommitment({
-          ...commitment,
-          status: "missed",
-          resolvedAt: commitment.deadlineAt,
-          updatedAt: finalizedAt,
-        });
-        commitmentsMissed += 1;
-
-        const cards = await repo.listIdeaCards(
-          profile.id,
-          commitment.deckId,
-        );
-        const currentCard = cards.find(
-          (card) => card.id === commitment.ideaCardId,
-        );
-        if (currentCard && currentCard.state !== "missed") {
-          await repo.updateIdeaCard({
-            ...currentCard,
-            state: "missed",
-            updatedAt: finalizedAt,
-          });
-        }
-
-        if (
-          !outcomeByDay.has(commitment.localDay) &&
-          commitment.localDay >= startDay
-        ) {
-          const outcome: DayOutcome = {
-            id: ids(),
-            creatorId: profile.id,
-            localDay: commitment.localDay,
-            outcome: "missed",
-            outcomeAt: commitment.deadlineAt,
-            commitmentId: commitment.id,
-            createdAt: finalizedAt,
-          };
-          try {
-            const inserted = await repo.insertDayOutcome(outcome);
-            outcomeByDay.set(inserted.localDay, inserted);
-            missedDaysCreated += 1;
-          } catch (error) {
-            if (!(error instanceof ConflictError)) throw error;
-            const raced = await repo.getDayOutcomeForLocalDay(
-              profile.id,
-              commitment.localDay,
-            );
-            if (raced) outcomeByDay.set(raced.localDay, raced);
-          }
-        }
-      }
-
-      const yesterday = addLocalDays(currentLocalDay, -1);
-      if (startDay <= yesterday) {
-        for (const localDay of localDaysBetween(startDay, yesterday)) {
-          if (outcomeByDay.has(localDay)) continue;
-          if (pendingActiveDays.has(localDay)) continue;
-          const commitment = commitments.find(
-            (item) => item.localDay === localDay,
-          );
-          const outcome: DayOutcome = {
-            id: ids(),
-            creatorId: profile.id,
-            localDay,
-            outcome: "missed",
-            outcomeAt: finalizedAt,
-            commitmentId: commitment?.id ?? null,
-            createdAt: finalizedAt,
-          };
-          try {
-            const inserted = await repo.insertDayOutcome(outcome);
-            outcomeByDay.set(inserted.localDay, inserted);
-            missedDaysCreated += 1;
-          } catch (error) {
-            if (!(error instanceof ConflictError)) throw error;
-            const raced = await repo.getDayOutcomeForLocalDay(
-              profile.id,
-              localDay,
-            );
-            if (raced) outcomeByDay.set(raced.localDay, raced);
-          }
-        }
-      }
+      const result = await finalizeProfileMissedDays(profile, now);
+      creatorsProcessed += result.creatorsProcessed;
+      missedDaysCreated += result.missedDaysCreated;
+      commitmentsMissed += result.commitmentsMissed;
     }
 
     return {
       creatorsProcessed,
       missedDaysCreated,
       commitmentsMissed,
+    };
+  }
+
+  async function getJournal(
+    creatorId: string,
+    options: JournalOptions = {},
+  ): Promise<Journal> {
+    const profile = await requireProfile(creatorId);
+    const timezone = resolveTimezone(profile, options);
+    const now = options.now ?? clock();
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+      throw new ValidationError("Journal time must be a valid Date.");
+    }
+
+    const storedTimezone =
+      profile.timezone && isValidTimeZone(profile.timezone)
+        ? profile.timezone
+        : "UTC";
+    const onboardedAtMs =
+      profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
+    const startDay =
+      profile.onboardedLocalDay ??
+      (Number.isFinite(onboardedAtMs)
+        ? localDayString(new Date(onboardedAtMs), storedTimezone)
+        : null);
+    const currentLocalDay = localDayString(now, timezone);
+    if (!startDay) {
+      return {
+        timezone,
+        today: currentLocalDay,
+        now: now.toISOString(),
+        onboardedLocalDay: null,
+        rows: [],
+      };
+    }
+
+    // Catch up finalized past days for this Creator before reading the Journal.
+    await finalizeProfileMissedDays(profile, now, timezone);
+
+    const [commitments, outcomes, rejectionEvents] = await Promise.all([
+      repo.listCommitments(creatorId, {
+        fromLocalDay: startDay,
+        toLocalDay: currentLocalDay,
+      }),
+      repo.listDayOutcomes(creatorId, {
+        fromLocalDay: startDay,
+        toLocalDay: currentLocalDay,
+      }),
+      repo.listRejectionEvents(creatorId, {
+        fromLocalDay: startDay,
+        toLocalDay: currentLocalDay,
+      }),
+    ]);
+
+    const commitmentByDay = new Map(
+      commitments.map((commitment) => [commitment.localDay, commitment]),
+    );
+    const outcomeByDay = new Map(
+      outcomes.map((outcome) => [outcome.localDay, outcome]),
+    );
+
+    const eventsByCommitment = new Map<string, RejectionEvent[]>();
+    for (const event of rejectionEvents) {
+      const list = eventsByCommitment.get(event.commitmentId) ?? [];
+      list.push(event);
+      eventsByCommitment.set(event.commitmentId, list);
+    }
+    for (const list of eventsByCommitment.values()) {
+      list.sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+    }
+
+    const cardsByDeck = new Map<string, Map<string, IdeaCard>>();
+    const commitmentIdsWithRejections = new Set(
+      rejectionEvents.map((event) => event.commitmentId),
+    );
+    await Promise.all(
+      commitments
+        .filter((commitment) => commitmentIdsWithRejections.has(commitment.id))
+        .map(async (commitment) => {
+          const cards = await repo.listIdeaCards(creatorId, commitment.deckId);
+          cardsByDeck.set(
+            commitment.deckId,
+            new Map(cards.map((card) => [card.id, card])),
+          );
+        }),
+    );
+
+    const rows: JournalRow[] = localDaysBetween(
+      startDay,
+      currentLocalDay,
+    ).map((localDay) => {
+      const commitment = commitmentByDay.get(localDay) ?? null;
+      const persistedOutcome = outcomeByDay.get(localDay) ?? null;
+      let outcome: DayOutcomeValue | null = persistedOutcome?.outcome ?? null;
+      let outcomeAt: string | null = persistedOutcome?.outcomeAt ?? null;
+      let resolvedAt: string | null =
+        persistedOutcome?.outcomeAt ?? commitment?.resolvedAt ?? null;
+
+      if (!outcome && localDay < currentLocalDay) {
+        const deadlineMs = commitment ? Date.parse(commitment.deadlineAt) : NaN;
+        const pendingActive =
+          commitment?.status === "active" &&
+          Number.isFinite(deadlineMs) &&
+          deadlineMs > now.getTime();
+        if (!pendingActive) {
+          outcome = "missed";
+          outcomeAt = commitment?.deadlineAt ?? now.toISOString();
+          resolvedAt = outcomeAt;
+        }
+      }
+
+      const rejections: JournalRejection[] = [];
+      if (commitment) {
+        const events = eventsByCommitment.get(commitment.id) ?? [];
+        const cards = cardsByDeck.get(commitment.deckId);
+        for (const event of events) {
+          const replacementCard = cards?.get(event.replacementCardId);
+          const replacementIdeaSnapshot = replacementCard
+            ? ideaSnapshotFromCard(replacementCard)
+            : commitment.ideaSnapshot;
+          const replacementDirection: DirectionSnapshot = {
+            id: commitment.directionSnapshot.id || commitment.directionId,
+            name:
+              commitment.directionSnapshot.name ||
+              replacementCard?.directionName ||
+              commitment.ideaSnapshot.directionName ||
+              event.rejectedIdeaSnapshot.directionName,
+          };
+          rejections.push({
+            id: event.id,
+            commitmentId: event.commitmentId,
+            rejectedCardId: event.rejectedCardId,
+            replacementCardId: event.replacementCardId,
+            rejectedIdeaSnapshot: event.rejectedIdeaSnapshot,
+            replacementIdeaSnapshot,
+            replacementDirection,
+            createdAt: event.createdAt,
+          });
+        }
+      }
+
+      return {
+        localDay,
+        outcome,
+        outcomeAt,
+        resolvedAt,
+        commitment,
+        rejections,
+      };
+    });
+
+    // Newest Local Day first.
+    rows.reverse();
+    return {
+      timezone,
+      today: currentLocalDay,
+      now: now.toISOString(),
+      onboardedLocalDay: startDay,
+      rows,
     };
   }
 
@@ -2153,6 +2375,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     skipDay,
     updateLastViewedIndex,
     finalizeMissedDays,
+    getJournal,
     runScheduledJobs,
   };
 }

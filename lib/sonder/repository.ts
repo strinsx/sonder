@@ -17,10 +17,14 @@ export type ListContentDirectionsOptions = {
 export type ListRejectionEventsOptions = {
   commitmentId?: string;
   localDay?: string;
+  fromLocalDay?: string;
+  toLocalDay?: string;
 };
 
 export type ListCommitmentsOptions = {
   status?: CommitmentStatus;
+  fromLocalDay?: string;
+  toLocalDay?: string;
 };
 
 export type ListDayOutcomesOptions = {
