@@ -4,6 +4,7 @@ import type {
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
   ListDayOutcomesOptions,
+  ListIdeaCardsForCreatorOptions,
   ListRejectionEventsOptions,
   SonderRepository,
 } from "./repository";
@@ -166,6 +167,27 @@ export class MemoryRepository implements SonderRepository {
         (card) => card.creatorId === creatorId && card.deckId === deckId,
       )
       .sort((a, b) => a.position - b.position)
+      .map(clone);
+  }
+
+  async listIdeaCardsForCreator(
+    creatorId: string,
+    options: ListIdeaCardsForCreatorOptions = {},
+  ): Promise<IdeaCard[]> {
+    const states = options.states ? new Set(options.states) : null;
+    return [...this.ideaCards.values()]
+      .filter(
+        (card) =>
+          card.creatorId === creatorId &&
+          (states === null || states.has(card.state)),
+      )
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.deckId.localeCompare(b.deckId) ||
+          a.position - b.position ||
+          a.id.localeCompare(b.id),
+      )
       .map(clone);
   }
 

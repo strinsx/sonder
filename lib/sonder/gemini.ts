@@ -10,7 +10,9 @@ import type {
   GenerateReplacementInput,
   WeeklyQuotaSuggestionInput,
 } from "./providers";
+import { assertValidEmbedding } from "./embeddings";
 import {
+  EMBEDDING_DIMENSIONS,
   FORMATS,
   GOAL_LABELS,
   MAX_CONTENT_DIRECTIONS,
@@ -27,6 +29,7 @@ import {
 } from "./types";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
 export const GEMINI_API_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta";
 
@@ -35,6 +38,7 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 export type GeminiContentProviderOptions = {
   apiKey?: string;
   model?: string;
+  embeddingModel?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
   baseUrl?: string;
@@ -398,6 +402,7 @@ export function buildDirectionPrompt(input: DirectionProposalInput): string {
 export class GeminiContentProvider implements ContentProvider {
   private readonly explicitApiKey: string | undefined;
   private readonly explicitModel: string | undefined;
+  private readonly explicitEmbeddingModel: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly baseUrl: string;
@@ -405,6 +410,7 @@ export class GeminiContentProvider implements ContentProvider {
   constructor(options: GeminiContentProviderOptions = {}) {
     this.explicitApiKey = options.apiKey?.trim();
     this.explicitModel = options.model?.trim();
+    this.explicitEmbeddingModel = options.embeddingModel?.trim();
     this.fetchImpl = options.fetch ?? fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.baseUrl = (options.baseUrl ?? GEMINI_API_BASE_URL).replace(/\/$/, "");
@@ -419,6 +425,14 @@ export class GeminiContentProvider implements ContentProvider {
       this.explicitModel ??
       process.env.GEMINI_MODEL?.trim() ??
       DEFAULT_GEMINI_MODEL
+    );
+  }
+
+  private get embeddingModel(): string {
+    return (
+      this.explicitEmbeddingModel ||
+      process.env.GEMINI_EMBEDDING_MODEL?.trim() ||
+      DEFAULT_GEMINI_EMBEDDING_MODEL
     );
   }
 
@@ -799,6 +813,92 @@ export class GeminiContentProvider implements ContentProvider {
     };
   }
 
+
+  async embedText(text: string): Promise<number[]> {
+    const apiKey = this.apiKey;
+    if (!apiKey) {
+      throw new GenerationError(
+        "Gemini is not configured. Set GEMINI_API_KEY to embed Content Ideas.",
+      );
+    }
+
+    const model = this.embeddingModel;
+    const url = `${this.baseUrl}/models/${encodeURIComponent(model)}:embedContent`;
+    const body = JSON.stringify({
+      model: `models/${model}`,
+      content: {
+        parts: [{ text }],
+      },
+      outputDimensionality: EMBEDDING_DIMENSIONS,
+    });
+
+    const controller =
+      this.timeoutMs > 0 ? new AbortController() : undefined;
+    const timeout = controller
+      ? setTimeout(() => controller.abort(), this.timeoutMs)
+      : undefined;
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body,
+        signal: controller?.signal,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError")
+      ) {
+        throw new TransientGenerationError(
+          "Gemini timed out while embedding Content Ideas.",
+        );
+      }
+      throw new TransientGenerationError(
+        "Could not reach Gemini to embed Content Ideas.",
+      );
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const rawBody = await response.text().catch(() => "");
+      throw geminiErrorFromHttpResponse(
+        response.status,
+        rawBody,
+        "GEMINI_EMBEDDING_MODEL",
+      );
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new TransientGenerationError(
+        "Gemini returned an unreadable embedding response.",
+      );
+    }
+
+    const embedding =
+      payload !== null && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>).embedding
+        : undefined;
+    const values =
+      embedding !== null &&
+      typeof embedding === "object" &&
+      !Array.isArray(embedding)
+        ? (embedding as Record<string, unknown>).values
+        : undefined;
+    return assertValidEmbedding(
+      values,
+      "Gemini returned an invalid embedding vector.",
+    );
+  }
+
   async suggestWeeklyQuota(
     input: WeeklyQuotaSuggestionInput,
   ): Promise<WeeklyQuotaSuggestion> {
@@ -936,6 +1036,7 @@ function extractGeminiText(payload: unknown): string {
 export function geminiErrorFromHttpResponse(
   status: number,
   rawBody: string,
+  modelEnvVar = "GEMINI_MODEL",
 ): GenerationError {
   let message = "";
   let statusName = "";
@@ -996,7 +1097,7 @@ export function geminiErrorFromHttpResponse(
 
   if (status === 404) {
     return new GenerationError(
-      "The configured Gemini model is unavailable. Check GEMINI_MODEL.",
+      `The configured Gemini model is unavailable. Check ${modelEnvVar}.`,
     );
   }
 

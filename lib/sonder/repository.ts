@@ -9,6 +9,7 @@ import type {
   DayOutcome,
   Deck,
   IdeaCard,
+  IdeaCardState,
   PushReminderKind,
   PushSubscription,
   RejectionEvent,
@@ -23,6 +24,10 @@ export type ListRejectionEventsOptions = {
   localDay?: string;
   fromLocalDay?: string;
   toLocalDay?: string;
+};
+
+export type ListIdeaCardsForCreatorOptions = {
+  states?: IdeaCardState[];
 };
 
 export type ListCommitmentsOptions = {
@@ -84,6 +89,11 @@ export interface SonderRepository {
     lastViewedIndex: number,
   ): Promise<Deck>;
   listIdeaCards(creatorId: string, deckId: string): Promise<IdeaCard[]>;
+  /** Lists a Creator's Content Ideas across every Deck, optionally by state. */
+  listIdeaCardsForCreator(
+    creatorId: string,
+    options?: ListIdeaCardsForCreatorOptions,
+  ): Promise<IdeaCard[]>;
   insertIdeaCard(card: IdeaCard): Promise<IdeaCard>;
   updateIdeaCard(card: IdeaCard): Promise<IdeaCard>;
   deleteIdeaCard(creatorId: string, cardId: string): Promise<void>;

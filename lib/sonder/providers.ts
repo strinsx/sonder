@@ -4,9 +4,16 @@ import {
   TransientGenerationError,
 } from "./errors";
 import {
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
   DEFAULT_GEMINI_MODEL,
   GeminiContentProvider,
 } from "./gemini";
+import {
+  buildDeterministicEmbedding,
+  cosineSimilarity,
+  ideaEmbeddingText,
+  normalizedCosineSimilarity,
+} from "./embeddings";
 import {
   GOAL_LABELS,
   MAX_DECK_CARDS,
@@ -27,7 +34,17 @@ export {
   QuotaExhaustedError,
   TransientGenerationError,
 };
-export { DEFAULT_GEMINI_MODEL, GeminiContentProvider };
+export {
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  GeminiContentProvider,
+};
+export {
+  buildDeterministicEmbedding,
+  cosineSimilarity,
+  normalizedCosineSimilarity,
+};
+export type { EmbeddingSimilarity } from "./embeddings";
 export type { WeeklyQuotaSuggestion } from "./types";
 
 export type DirectionProposalContext = {
@@ -62,6 +79,12 @@ export type RecentIdeaHistoryInput = {
   directionName: string;
 };
 
+export type RecentIdeaDetailInput = {
+  hook: string;
+  angle: string;
+  directionName: string;
+};
+
 export type GenerateDeckInput = {
   answers: OnboardingAnswers;
   language: SupportedLanguage;
@@ -70,6 +93,8 @@ export type GenerateDeckInput = {
   goal: GoalId | "";
   targetCount: number;
   recentHistory?: RecentIdeaHistoryInput[];
+  /** Optional structured history used only by deterministic local providers. */
+  historicalIdeas?: RecentIdeaDetailInput[];
 };
 
 export type GenerateReplacementInput = {
@@ -84,8 +109,9 @@ export type GenerateReplacementInput = {
   platforms: string[];
   goal: GoalId | "";
   recentHistory?: RecentIdeaHistoryInput[];
-  /** Reserved for embedding dedupe hooks added in the next ticket. */
   excludedHooks?: string[];
+  /** Optional structured history used only by deterministic local providers. */
+  historicalIdeas?: RecentIdeaDetailInput[];
 };
 
 /**
@@ -103,6 +129,7 @@ export interface ContentProvider {
   generateReplacement(
     input: GenerateReplacementInput,
   ): Promise<GeneratedIdeaCard>;
+  embedText(text: string): Promise<number[]>;
 }
 
 const QUOTA_BY_GOAL: Record<GoalId, number> = {
@@ -760,28 +787,72 @@ export function buildDeterministicReplacementCard(
     ].map((hook) => hook.trim().toLowerCase()),
   );
   const directionName = input.direction.name;
+  const usedCount = usedHooks.size;
+  const historicalEmbeddings = (input.historicalIdeas ?? []).map((idea) =>
+    buildDeterministicEmbedding(ideaEmbeddingText(idea)),
+  );
 
   const renderedHooks = templates.hooks.map((template) =>
     template.replaceAll("{direction}", directionName),
   );
-  let hook = renderedHooks[history.length % renderedHooks.length];
-  for (let offset = 0; offset < renderedHooks.length; offset += 1) {
-    const candidate =
-      renderedHooks[(history.length + offset) % renderedHooks.length];
-    if (!usedHooks.has(candidate.trim().toLowerCase())) {
-      hook = candidate;
-      break;
+  const startIndex = usedCount % renderedHooks.length;
+  const preferredAngleIndex = usedCount % templates.angles.length;
+  const isFreshFromHistory = (hook: string, angle: string) => {
+    if (historicalEmbeddings.length === 0) return true;
+    const embedding = buildDeterministicEmbedding(
+      ideaEmbeddingText({ hook, angle }),
+    );
+    return historicalEmbeddings.every(
+      (historical) => cosineSimilarity(embedding, historical) < 0.9,
+    );
+  };
+
+  let hook = "";
+  let angle = "";
+  let found = false;
+  for (
+    let offset = 0;
+    offset < renderedHooks.length && !found;
+    offset += 1
+  ) {
+    const baseHook = renderedHooks[(startIndex + offset) % renderedHooks.length];
+    const variants = [baseHook];
+    for (let cycle = usedCount + 2; cycle < usedCount + 20; cycle += 1) {
+      variants.push(`${baseHook} (${cycle})`);
+    }
+    for (const candidateHook of variants) {
+      if (usedHooks.has(candidateHook.trim().toLowerCase())) continue;
+      for (
+        let angleOffset = 0;
+        angleOffset < templates.angles.length;
+        angleOffset += 1
+      ) {
+        const candidateAngle =
+          templates.angles[
+            (preferredAngleIndex + angleOffset) % templates.angles.length
+          ];
+        if (!isFreshFromHistory(candidateHook, candidateAngle)) continue;
+        hook = candidateHook;
+        angle = candidateAngle;
+        found = true;
+        break;
+      }
+      if (found) break;
     }
   }
-  if (usedHooks.has(hook.trim().toLowerCase())) {
-    hook = `${hook} (${history.length + 1})`;
+  if (!found) {
+    hook = `${renderedHooks[startIndex]} (${usedCount + 2})`;
+    let cycle = usedCount + 3;
+    while (usedHooks.has(hook.trim().toLowerCase())) {
+      hook = `${renderedHooks[startIndex]} (${cycle})`;
+      cycle += 1;
+    }
+    angle = templates.angles[preferredAngleIndex];
   }
 
-  const angle =
-    templates.angles[history.length % templates.angles.length];
-  const platform = platforms[history.length % platforms.length];
+  const platform = platforms[usedCount % platforms.length];
   const allowed = formatsForPlatform(platform);
-  const format: ContentFormat = allowed[history.length % allowed.length];
+  const format: ContentFormat = allowed[usedCount % allowed.length];
 
   return {
     directionId: input.direction.id,
@@ -809,39 +880,139 @@ export function buildDeterministicDeckCards(
   const platforms =
     input.platforms.length > 0 ? input.platforms : ["Other"];
 
-  const buckets = directions.map((direction, directionIndex) =>
-    Array.from({ length: counts[directionIndex] }, (_, cardIndex) => {
-      const hookTemplate =
-        templates.hooks[(cardIndex + directionIndex) % templates.hooks.length];
-      const angleTemplate =
-        templates.angles[
-          (cardIndex + directionIndex) % templates.angles.length
-        ];
-      return {
-        directionId: direction.id,
-        directionName: direction.name,
-        hook: hookTemplate.replaceAll("{direction}", direction.name),
-        angle: angleTemplate,
-      };
-    }),
+  const usedHooks = new Set(
+    (input.recentHistory ?? []).map((item) => item.hook.trim().toLowerCase()),
+  );
+  const historicalEmbeddings = (input.historicalIdeas ?? []).map((idea) =>
+    buildDeterministicEmbedding(ideaEmbeddingText(idea)),
+  );
+  const isFreshFromHistory = (hook: string, angle: string) => {
+    if (historicalEmbeddings.length === 0) return true;
+    const embedding = buildDeterministicEmbedding(
+      ideaEmbeddingText({ hook, angle }),
+    );
+    return historicalEmbeddings.every(
+      (historical) => cosineSimilarity(embedding, historical) < 0.9,
+    );
+  };
+  const usedPairs = new Set<string>();
+  const renderedByDirection = directions.map((direction) =>
+    templates.hooks.map((template) =>
+      template.replaceAll("{direction}", direction.name),
+    ),
   );
 
-  const interleaved: Array<{
+  const slots: Array<{
+    directionIndex: number;
+    serial: number;
+  }> = [];
+  const maxCount = Math.max(0, ...counts);
+  for (let round = 0; round < maxCount; round += 1) {
+    for (
+      let directionIndex = 0;
+      directionIndex < directions.length;
+      directionIndex += 1
+    ) {
+      if (round < counts[directionIndex]) {
+        slots.push({ directionIndex, serial: slots.length });
+      }
+    }
+  }
+
+  const cards: Array<{
     directionId: string;
     directionName: string;
     hook: string;
     angle: string;
   }> = [];
-  const maxCount = Math.max(0, ...counts);
-  for (let round = 0; round < maxCount; round += 1) {
-    for (let directionIndex = 0; directionIndex < directions.length; directionIndex += 1) {
-      const card = buckets[directionIndex][round];
-      if (card) interleaved.push(card);
+
+  for (const slot of slots) {
+    const direction = directions[slot.directionIndex];
+    const renderedHooks = renderedByDirection[slot.directionIndex];
+    const preferredHookIndex = slot.serial % renderedHooks.length;
+    const preferredAngleIndex = slot.serial % templates.angles.length;
+    let chosen: { hook: string; angle: string; pairKey: string } | undefined;
+
+    // Prefer an unused base hook and a hook/angle combination not yet used in
+    // this Deck, keeping cards semantically distinct under local embeddings.
+    for (
+      let hookOffset = 0;
+      hookOffset < renderedHooks.length && !chosen;
+      hookOffset += 1
+    ) {
+      const hookIndex =
+        (preferredHookIndex + hookOffset) % renderedHooks.length;
+      const hook = renderedHooks[hookIndex];
+      if (usedHooks.has(hook.trim().toLowerCase())) continue;
+      for (
+        let angleOffset = 0;
+        angleOffset < templates.angles.length;
+        angleOffset += 1
+      ) {
+        const angleIndex =
+          (preferredAngleIndex + angleOffset) % templates.angles.length;
+        const pairKey = `${hookIndex}:${angleIndex}`;
+        if (usedPairs.has(pairKey)) continue;
+        const candidateAngle = templates.angles[angleIndex];
+        if (!isFreshFromHistory(hook, candidateAngle)) continue;
+        chosen = {
+          hook,
+          angle: candidateAngle,
+          pairKey,
+        };
+        break;
+      }
     }
+
+    // If history or the Deck already used every base hook for this direction,
+    // add a deterministic variant suffix so the card stays fresh.
+    for (
+      let hookOffset = 0;
+      hookOffset < renderedHooks.length && !chosen;
+      hookOffset += 1
+    ) {
+      const hookIndex =
+        (preferredHookIndex + hookOffset) % renderedHooks.length;
+      const baseHook = renderedHooks[hookIndex];
+      for (let cycle = 2; cycle < 20 && !chosen; cycle += 1) {
+        const hook = `${baseHook} (${cycle})`;
+        if (usedHooks.has(hook.trim().toLowerCase())) continue;
+        for (
+          let angleOffset = 0;
+          angleOffset < templates.angles.length;
+          angleOffset += 1
+        ) {
+          const angleIndex =
+            (preferredAngleIndex + angleOffset) % templates.angles.length;
+          const pairKey = `${hookIndex}:${angleIndex}`;
+          if (usedPairs.has(pairKey)) continue;
+          const candidateAngle = templates.angles[angleIndex];
+          if (!isFreshFromHistory(hook, candidateAngle)) continue;
+          chosen = {
+            hook,
+            angle: candidateAngle,
+            pairKey,
+          };
+          break;
+        }
+      }
+    }
+
+    if (!chosen) {
+      throw new Error("Could not generate a deterministic Content Idea.");
+    }
+    usedHooks.add(chosen.hook.trim().toLowerCase());
+    usedPairs.add(chosen.pairKey);
+    cards.push({
+      directionId: direction.id,
+      directionName: direction.name,
+      hook: chosen.hook,
+      angle: chosen.angle,
+    });
   }
 
   const platformUsage = new Map<string, number>();
-  return interleaved.map((card, index) => {
+  return cards.map((card, index) => {
     const platform = platforms[index % platforms.length];
     const usage = platformUsage.get(platform) ?? 0;
     platformUsage.set(platform, usage + 1);
@@ -909,6 +1080,10 @@ export class DeterministicContentProvider implements ContentProvider {
     }
     return buildDeterministicReplacementCard(input);
   }
+
+  async embedText(text: string): Promise<number[]> {
+    return buildDeterministicEmbedding(text);
+  }
 }
 
 export type CreateContentProviderOptions = {
@@ -934,5 +1109,8 @@ export function createContentProvider(
   return new GeminiContentProvider({
     apiKey,
     model: process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
+    embeddingModel:
+      process.env.GEMINI_EMBEDDING_MODEL?.trim() ||
+      DEFAULT_GEMINI_EMBEDDING_MODEL,
   });
 }

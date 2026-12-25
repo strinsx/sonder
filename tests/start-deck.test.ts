@@ -153,7 +153,10 @@ function assertValidDeckCards(
     expect(card.creatorId).toBe(deck.creatorId);
     expect(card.state).toBe("available");
     expect(card.isFresh).toBe(false);
-    expect(card.embedding).toBeNull();
+    expect(card.embedding).toHaveLength(768);
+    expect(card.embedding?.every((value) => Number.isFinite(value))).toBe(
+      true,
+    );
     expect(activeIds.has(card.directionId)).toBe(true);
     expect(card.directionName).toBe(directionNames.get(card.directionId));
     expect(card.hook.trim().length).toBeGreaterThan(0);

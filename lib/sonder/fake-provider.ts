@@ -1,3 +1,4 @@
+import { buildDeterministicEmbedding } from "./embeddings";
 import {
   buildDeterministicDeckCards,
   buildDeterministicReplacementCard,
@@ -44,6 +45,11 @@ export type FakeReplacementProviderResponse =
       input: GenerateReplacementInput,
     ) => GeneratedIdeaCard | Promise<GeneratedIdeaCard>);
 
+export type FakeEmbeddingProviderResponse =
+  | number[]
+  | Error
+  | ((text: string) => number[] | Promise<number[]>);
+
 const DEFAULT_DIRECTIONS: ContentDirectionDraft[] = [
   {
     name: "Behind the Work",
@@ -73,10 +79,15 @@ export class FakeContentProvider implements ContentProvider {
   readonly quotaCalls: WeeklyQuotaSuggestionInput[] = [];
   readonly deckCalls: GenerateDeckInput[] = [];
   readonly replacementCalls: GenerateReplacementInput[] = [];
+  readonly embeddingCalls: string[] = [];
   private readonly responses: FakeProviderResponse[];
   private readonly quotaResponses: FakeQuotaProviderResponse[];
   private readonly deckResponses: FakeDeckProviderResponse[];
   private readonly replacementResponses: FakeReplacementProviderResponse[];
+  private readonly embeddingResponses: FakeEmbeddingProviderResponse[];
+  private readonly embeddingOverride:
+    | ((text: string) => number[] | Promise<number[]>)
+    | undefined;
 
   constructor(
     options: {
@@ -84,12 +95,16 @@ export class FakeContentProvider implements ContentProvider {
       quotaResponses?: FakeQuotaProviderResponse[];
       deckResponses?: FakeDeckProviderResponse[];
       replacementResponses?: FakeReplacementProviderResponse[];
+      embeddingResponses?: FakeEmbeddingProviderResponse[];
+      embedText?: (text: string) => number[] | Promise<number[]>;
     } = {},
   ) {
     this.responses = [...(options.responses ?? [])];
     this.quotaResponses = [...(options.quotaResponses ?? [])];
     this.deckResponses = [...(options.deckResponses ?? [])];
     this.replacementResponses = [...(options.replacementResponses ?? [])];
+    this.embeddingResponses = [...(options.embeddingResponses ?? [])];
+    this.embeddingOverride = options.embedText;
   }
 
   async proposeDirections(
@@ -145,5 +160,21 @@ export class FakeContentProvider implements ContentProvider {
       return structuredClone(next);
     }
     return structuredClone(buildDeterministicReplacementCard(input));
+  }
+
+  async embedText(text: string): Promise<number[]> {
+    this.embeddingCalls.push(text);
+    if (this.embeddingOverride) {
+      return this.embeddingOverride(text);
+    }
+    const next = this.embeddingResponses.shift();
+    if (next instanceof Error) throw next;
+    if (typeof next === "function") {
+      return next(text);
+    }
+    if (next) {
+      return [...next];
+    }
+    return buildDeterministicEmbedding(text);
   }
 }
