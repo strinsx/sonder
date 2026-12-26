@@ -30,10 +30,12 @@ function piecesLabel(value: number): string {
 
 export function SettingsWeeklyQuota({
   initialQuota,
+  initialPublishedCount = 0,
   weekStart,
   weekEnd,
 }: {
   initialQuota: number | null;
+  initialPublishedCount?: number;
   weekStart?: string;
   weekEnd?: string;
 }) {
@@ -88,7 +90,10 @@ export function SettingsWeeklyQuota({
 
   return (
     <>
-      <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
+      <div
+        data-testid="settings-weekly-quota"
+        className="rounded-xl border border-border bg-card p-4 sm:p-5"
+      >
         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p
@@ -130,23 +135,31 @@ export function SettingsWeeklyQuota({
             </p>
           </div>
 
-          <div className="rounded-xl border border-border bg-background/70 p-4 sm:w-[230px]">
+          <div className="shrink-0 rounded-xl border border-border bg-background/70 p-4 sm:w-[230px]">
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-              Current Weekly Quota
+              This week · Mon–Sun
             </p>
             <p className="mt-1.5 text-3xl font-semibold tracking-tight text-foreground">
-              {quota ?? "—"}
+              <span data-testid="weekly-quota-published-count">
+                {initialPublishedCount}
+              </span>
               <span className="text-lg font-medium text-muted-foreground">
                 {" "}
-                / week
+                / {quota ?? "—"}
               </span>
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-              Only Published entries count.
-              {weekStart && weekEnd
-                ? ` Current week: Mon ${weekStart} – Sun ${weekEnd}.`
-                : " Edits apply immediately to the current Monday–Sunday local week."}
+              pieces Published so far. Only Published entries count, and
+              changing the quota updates the target now.
             </p>
+            {weekStart && weekEnd ? (
+              <p
+                data-testid="weekly-quota-week-range"
+                className="mt-1 text-[11px] leading-relaxed text-muted-foreground"
+              >
+                Current week: Mon {weekStart} – Sun {weekEnd}.
+              </p>
+            ) : null}
           </div>
         </div>
       </div>

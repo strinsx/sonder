@@ -369,10 +369,14 @@ test("enables push reminders, records start and three-hour reminders, and cancel
   await expect(section).toContainText("Get reminded when a Commitment starts");
 
   await page.getByTestId("push-enable").click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "Turn Commitment reminders on?",
+  );
+  await page.getByTestId("push-confirm-enable").click();
   await expect(section).toHaveAttribute("data-push-state", "enabled");
   await expect(section).toContainText("Push reminders are on for this device");
   await expect(
-    page.locator("[data-sonner-toast]").filter({ hasText: "Push reminders enabled" }),
+    page.locator("[data-sonner-toast]").filter({ hasText: "All changes saved" }),
   ).toBeVisible();
   expect(
     await page.evaluate(
@@ -552,6 +556,7 @@ test("turning off push reminders removes the device subscription", async ({
   const section = page.getByTestId("settings-push-reminders");
   await expect(section).toHaveAttribute("data-push-state", "disabled");
   await page.getByTestId("push-enable").click();
+  await page.getByTestId("push-confirm-enable").click();
   await expect(section).toHaveAttribute("data-push-state", "enabled");
 
   await page.getByTestId("push-disable").click();
@@ -563,7 +568,10 @@ test("turning off push reminders removes the device subscription", async ({
   await expect(dialog).toBeHidden();
   await expect(section).toHaveAttribute("data-push-state", "disabled");
   await expect(
-    page.locator("[data-sonner-toast]").filter({ hasText: "Push reminders turned off" }),
+    page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "All changes saved" })
+      .last(),
   ).toBeVisible();
 
   const afterDisable = (await (await request.get("/api/local/push")).json()) as {

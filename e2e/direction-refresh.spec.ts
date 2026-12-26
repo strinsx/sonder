@@ -151,6 +151,7 @@ test("Settings Content Direction Refresh keeps today's Commitment and Deck froze
   await expect(
     refreshDialog.getByRole("heading", { name: "Refresh Content Directions" }),
   ).toBeVisible();
+  await refreshDialog.getByTestId("refresh-confirm").click();
 
   // The five Onboarding Questions reopen pre-filled.
   for (const [question, answer] of ANSWERS) {
