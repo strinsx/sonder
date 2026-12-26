@@ -42,7 +42,7 @@ import {
 } from "@/lib/sonder/types";
 import { cn } from "@/lib/utils";
 
-type Step = "questions" | "review";
+type Step = "confirm" | "questions" | "review";
 type ActiveDecision = "keep" | "replace";
 type ProposedDecision = "keep" | "skip";
 
@@ -66,7 +66,7 @@ export function SettingsDirectionRefresh({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<Step>("questions");
+  const [step, setStep] = useState<Step>("confirm");
   const [savedAnswers, setSavedAnswers] = useState<OnboardingAnswers>(() =>
     cloneAnswers(initialAnswers),
   );
@@ -122,7 +122,14 @@ export function SettingsDirectionRefresh({
   const writingFromSaved =
     language === "match_answers" ? matchedFromSaved : language;
 
-  function openRefresh() {
+  function requestRefresh() {
+    setStep("confirm");
+    setProposalError(null);
+    setApplyError(null);
+    setOpen(true);
+  }
+
+  function startRefresh() {
     setAnswers(cloneAnswers(savedAnswers));
     setStep("questions");
     setProposedDirections([]);
@@ -130,7 +137,6 @@ export function SettingsDirectionRefresh({
     setProposedDecisions({});
     setProposalError(null);
     setApplyError(null);
-    setOpen(true);
   }
 
   function handleOpenChange(next: boolean) {
@@ -243,36 +249,63 @@ export function SettingsDirectionRefresh({
 
   return (
     <>
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border bg-background/60 p-4">
-        <div className="min-w-0">
-          <p className="text-sm font-semibold tracking-tight text-foreground">
-            Content Direction Refresh
-          </p>
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-muted-foreground">
-            Reopen your five Onboarding Questions, review a fresh proposal, then
-            keep or replace each direction. Today&apos;s active Commitment and
-            cached Deck stay frozen; refreshed directions apply to future Decks.
-          </p>
-          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        {activeDirections.length > 0 ? (
+          <ol
+            data-testid="settings-active-directions"
+            className="divide-y divide-border"
+          >
+            {activeDirections.map((direction, index) => (
+              <li
+                key={direction.id}
+                data-testid="settings-active-direction"
+                className="flex gap-3 px-4 py-3.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="pt-0.5 font-mono text-[10px] text-primary"
+                >
+                  {String(index + 1).padStart(2, "0")}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold tracking-tight text-foreground">
+                    {direction.name}
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {direction.description}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <div className="px-4 py-3.5 text-sm leading-relaxed text-muted-foreground">
+            No active Content Directions yet. Approve three to five during
+            onboarding to shape your Deck.
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background/60 px-4 py-3">
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            A refresh keeps the answers you already gave and pre-fills them.
             Written in{" "}
             <span className="font-semibold text-foreground">
               {writingFromSaved}
             </span>
             {language === "match_answers"
-              ? " · matched to your answers"
-              : " · your chosen language"}
-            .
+              ? " · matched to your answers."
+              : " · your chosen language."}
           </p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={requestRefresh}
+            data-testid="refresh-directions-trigger"
+            className="h-9 shrink-0 rounded-lg px-3.5 text-xs font-semibold"
+          >
+            <RefreshCw aria-hidden="true" className="size-3.5" />
+            Refresh directions
+          </Button>
         </div>
-        <Button
-          type="button"
-          onClick={openRefresh}
-          data-testid="refresh-directions-trigger"
-          className="h-10 shrink-0 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/85"
-        >
-          <RefreshCw aria-hidden="true" className="size-4" />
-          Refresh Content Directions
-        </Button>
       </div>
 
       {retiredDirections.length > 0 ? (
@@ -303,7 +336,46 @@ export function SettingsDirectionRefresh({
       ) : null}
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent
+          className={
+            step === "confirm"
+              ? "sm:max-w-md"
+              : "max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
+          }
+        >
+          {step === "confirm" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="font-serif text-xl font-semibold">
+                  Refresh Content Directions?
+                </DialogTitle>
+                <DialogDescription className="leading-relaxed">
+                  This reopens your five onboarding questions pre-filled, then
+                  proposes a new set of Content Directions. Nothing changes
+                  until you keep or replace each one.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handleOpenChange(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={startRefresh}
+                  data-testid="refresh-confirm"
+                  className="h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/85"
+                >
+                  <RefreshCw aria-hidden="true" className="size-4" />
+                  Start refresh
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
           <DialogHeader>
             <DialogTitle className="font-serif text-xl font-semibold">
               Refresh Content Directions
@@ -350,6 +422,7 @@ export function SettingsDirectionRefresh({
                     }
                     rows={3}
                     maxLength={4000}
+                    autoFocus={index === 0}
                     aria-describedby={`refresh-${question.id}-helper`}
                     placeholder={`Answer question ${index + 1}…`}
                     className={cn(INPUT_CLASS, "mt-2 min-h-20 resize-y")}
@@ -791,6 +864,8 @@ export function SettingsDirectionRefresh({
                 </Button>
               </DialogFooter>
             </div>
+          )}
+            </>
           )}
         </DialogContent>
       </Dialog>

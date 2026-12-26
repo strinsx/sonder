@@ -94,7 +94,10 @@ export function SettingsLanguage({
 
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_230px]">
+      <div
+        data-testid="settings-language"
+        className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_230px]"
+      >
         <div>
           <label htmlFor="settings-language" className="block">
             <span className="text-xs font-semibold text-foreground">
@@ -110,7 +113,7 @@ export function SettingsLanguage({
           <div className="relative mt-2.5">
             <select
               id="settings-language"
-              value={pending ?? language}
+              value={language}
               aria-describedby="settings-language-help"
               disabled={saving}
               onChange={(event) =>
@@ -139,7 +142,10 @@ export function SettingsLanguage({
           <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
             Writing in
           </p>
-          <p className="mt-1.5 text-xl font-semibold tracking-tight text-foreground">
+          <p
+            data-testid="settings-effective-language"
+            className="mt-1.5 text-xl font-semibold tracking-tight text-foreground"
+          >
             {writingLanguage}
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
@@ -166,7 +172,10 @@ export function SettingsLanguage({
           </DialogHeader>
 
           {error ? (
-            <Alert className="border-destructive/25 bg-destructive/5">
+            <Alert
+              role="alert"
+              className="border-destructive/25 bg-destructive/5"
+            >
               <AlertDescription className="text-sm text-foreground">
                 {error}
               </AlertDescription>
