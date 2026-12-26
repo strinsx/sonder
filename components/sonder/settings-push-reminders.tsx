@@ -8,7 +8,6 @@ import {
   BellRing,
   Check,
   LoaderCircle,
-  RefreshCw,
   Smartphone,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -55,6 +54,8 @@ type PushUiState =
   | "enabled"
   | "disabled";
 
+type PendingToggle = "enable" | "disable" | null;
+
 export function SettingsPushReminders({
   initialSubscriptions,
   initialRemindersEnabled,
@@ -66,9 +67,8 @@ export function SettingsPushReminders({
 }) {
   const router = useRouter();
   const { hydrated, isInstalled, platform } = useInstallApp();
-  const [subscriptions, setSubscriptions] = useState<
-    ServerPushSubscription[]
-  >(initialSubscriptions);
+  const [subscriptions, setSubscriptions] =
+    useState<ServerPushSubscription[]>(initialSubscriptions);
   const [remindersEnabled, setRemindersEnabled] = useState(
     initialRemindersEnabled || initialSubscriptions.length > 0,
   );
@@ -81,7 +81,7 @@ export function SettingsPushReminders({
   const [busy, setBusy] = useState<"enabling" | "disabling" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  const [confirmingDisable, setConfirmingDisable] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState<PendingToggle>(null);
   const [online, setOnline] = useState(true);
 
   useEffect(() => {
@@ -134,8 +134,7 @@ export function SettingsPushReminders({
   }, []);
 
   const configured = vapidPublicKey.trim().length > 0;
-  const installRequired =
-    hydrated && platform === "ios" && !isInstalled;
+  const installRequired = hydrated && platform === "ios" && !isInstalled;
   const subscribedHere = Boolean(
     currentEndpoint &&
       subscriptions.some(
@@ -161,15 +160,53 @@ export function SettingsPushReminders({
     uiState = "disabled";
   }
 
+  const remindersOn = uiState === "enabled";
+  const switchDisabled =
+    busy !== null ||
+    !online ||
+    uiState === "checking" ||
+    uiState === "install-required" ||
+    uiState === "unsupported" ||
+    uiState === "unconfigured" ||
+    uiState === "denied";
+
   const refreshPermission = useCallback(() => {
     if (typeof Notification !== "undefined") {
       setPermission(Notification.permission);
     }
   }, []);
 
+  function requestToggle() {
+    if (busy || switchDisabled) return;
+    setError(null);
+    setPendingToggle(remindersOn ? "disable" : "enable");
+  }
+
+  function handleDialogOpenChange(open: boolean) {
+    if (!open) {
+      if (busy !== null) return;
+      setPendingToggle(null);
+      setError(null);
+    }
+  }
+
+  function confirmToggle() {
+    const action = pendingToggle;
+    if (!action || busy) return;
+    setPendingToggle(null);
+    if (action === "enable") {
+      void handleEnable();
+    } else {
+      void handleDisable();
+    }
+  }
+
   async function handleEnable() {
     if (busy) return;
-    if (!online || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    if (
+      !online ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
       setOnline(false);
       setError(PUSH_OFFLINE_MESSAGE);
       toast.error("You appear to be offline", {
@@ -191,9 +228,11 @@ export function SettingsPushReminders({
         setPermission(result);
       }
       if (result === "denied") {
+        const message =
+          "Notifications are blocked. Allow notifications for Sonder in your browser site settings, then try again.";
+        setError(message);
         toast.error("Notifications are blocked", {
-          description:
-            "Allow notifications for Sonder in your browser site settings, then try again.",
+          description: message,
         });
         return;
       }
@@ -210,8 +249,7 @@ export function SettingsPushReminders({
       if (!registration) {
         throw new Error("Service worker registration is not ready.");
       }
-      let subscription =
-        await registration.pushManager.getSubscription();
+      let subscription = await registration.pushManager.getSubscription();
       let reusedExisting = subscription !== null;
       if (!subscription) {
         const keyBytes = urlBase64ToUint8Array(vapidPublicKey);
@@ -253,19 +291,22 @@ export function SettingsPushReminders({
       setRemindersEnabled(saved.data.remindersEnabled);
       setDismissed(false);
       setError(null);
-      toast.success("Push reminders enabled", {
-        description:
-          "Sonder will remind you when a Commitment starts and three hours before its Deadline.",
+      toast.success("All changes saved", {
+        description: "Commitment reminders are on for this device.",
       });
       router.refresh();
     } catch (caught) {
       const offline =
         typeof navigator !== "undefined" && navigator.onLine === false;
       if (offline) setOnline(false);
-      const message = offline ? PUSH_OFFLINE_MESSAGE : PUSH_ENABLE_ERROR_MESSAGE;
+      const message = offline
+        ? PUSH_OFFLINE_MESSAGE
+        : PUSH_ENABLE_ERROR_MESSAGE;
       setError(message);
       toast.error(
-        offline ? "You appear to be offline" : "Could not enable push reminders",
+        offline
+          ? "You appear to be offline"
+          : "Could not enable push reminders",
         { description: message },
       );
       if (createdSubscription) {
@@ -285,10 +326,12 @@ export function SettingsPushReminders({
 
   async function handleDisable() {
     if (busy) return;
-    if (!online || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    if (
+      !online ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
       setOnline(false);
       setError(PUSH_OFFLINE_MESSAGE);
-      setConfirmingDisable(false);
       toast.error("You appear to be offline", {
         description: "Reconnect to turn off push reminders.",
       });
@@ -314,7 +357,6 @@ export function SettingsPushReminders({
         }
       }
       if (endpoints.size === 0) {
-        setConfirmingDisable(false);
         return;
       }
 
@@ -343,21 +385,23 @@ export function SettingsPushReminders({
       setRemindersEnabled(
         subscriptions.some((item) => !endpoints.has(item.endpoint)),
       );
-      setConfirmingDisable(false);
       setError(null);
-      toast.success("Push reminders turned off", {
-        description:
-          "Sonder will stop sending Commitment reminders to this device.",
+      toast.success("All changes saved", {
+        description: "Commitment reminders are off for this device.",
       });
       router.refresh();
     } catch {
       const offline =
         typeof navigator !== "undefined" && navigator.onLine === false;
       if (offline) setOnline(false);
-      const message = offline ? PUSH_OFFLINE_MESSAGE : PUSH_DISABLE_ERROR_MESSAGE;
+      const message = offline
+        ? PUSH_OFFLINE_MESSAGE
+        : PUSH_DISABLE_ERROR_MESSAGE;
       setError(message);
       toast.error(
-        offline ? "You appear to be offline" : "Could not turn off push reminders",
+        offline
+          ? "You appear to be offline"
+          : "Could not turn off push reminders",
         { description: message },
       );
     } finally {
@@ -377,36 +421,49 @@ export function SettingsPushReminders({
       <div
         data-testid="settings-push-reminders"
         data-push-state={uiState}
-        className="rounded-xl border border-border bg-card p-4 sm:p-5"
+        className="p-4"
       >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
             <span
               aria-hidden="true"
               className={cn(
-                "grid size-10 shrink-0 place-items-center rounded-xl border",
+                "grid size-9 shrink-0 place-items-center rounded-lg ring-1 ring-border",
                 enabledHere
-                  ? "border-primary/30 bg-primary/15 text-primary"
-                  : "border-primary/20 bg-primary/10 text-primary",
+                  ? "bg-primary/15 text-primary"
+                  : "bg-background text-primary",
               )}
             >
               {uiState === "enabled" ? (
-                <BellRing className="size-5" />
+                <BellRing className="size-4" />
               ) : uiState === "denied" || uiState === "unsupported" ? (
-                <BellOff className="size-5" />
+                <BellOff className="size-4" />
               ) : uiState === "install-required" ? (
-                <Smartphone className="size-5" />
+                <Smartphone className="size-4" />
               ) : (
-                <Bell className="size-5" />
+                <Bell className="size-4" />
               )}
             </span>
             <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
-                Commitment reminders
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p
+                  id="settings-reminders-label"
+                  className="text-xs font-semibold text-foreground"
+                >
+                  Commitment reminders
+                </p>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {enabledHere ? (
+                    <Check aria-hidden="true" className="size-3 text-primary" />
+                  ) : (
+                    <Bell aria-hidden="true" className="size-3" />
+                  )}
+                  {enabledHere ? "On" : remindersEnabled ? "Saved" : "Off"}
+                </span>
+              </div>
               <h3
                 data-testid="push-status"
-                className="mt-1 font-serif text-lg font-semibold tracking-tight text-foreground"
+                className="mt-1 text-xs font-semibold text-foreground sm:text-sm"
               >
                 {uiState === "checking" && "Checking this device…"}
                 {uiState === "install-required" &&
@@ -421,7 +478,10 @@ export function SettingsPushReminders({
                 {uiState === "disabled" &&
                   "Get reminded when a Commitment starts"}
               </h3>
-              <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+              <p
+                id="settings-reminders-description"
+                className="mt-1.5 max-w-xl text-[11px] leading-relaxed text-muted-foreground sm:text-xs"
+              >
                 {uiState === "checking" &&
                   "Checking browser support and notification permission."}
                 {uiState === "install-required" &&
@@ -435,19 +495,35 @@ export function SettingsPushReminders({
                 {uiState === "enabled" &&
                   "Sonder sends a reminder when a Commitment starts and another about three hours before its Deadline. Both stop once the Commitment resolves or the day finalizes."}
                 {uiState === "disabled" &&
-                  "Turn on Push Reminders on this device to get a nudge when a Commitment starts and another about three hours before its Deadline. They stop when the Commitment resolves or the day finalizes."}
+                  "Turn on Commitment reminders on this device to get a nudge when a Commitment starts and another about three hours before its Deadline. They stop when the Commitment resolves or the day finalizes."}
               </p>
             </div>
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border border-border bg-background/70 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-            {enabledHere ? (
-              <Check aria-hidden="true" className="size-3 text-primary" />
-            ) : (
-              <Bell aria-hidden="true" className="size-3" />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={remindersOn}
+            aria-label="Commitment reminders"
+            aria-describedby="settings-reminders-description"
+            data-testid={remindersOn ? "push-disable" : "push-enable"}
+            onClick={requestToggle}
+            disabled={switchDisabled}
+            className={cn(
+              "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors outline-none focus-visible:ring-3 focus-visible:ring-primary/25 disabled:cursor-not-allowed disabled:opacity-45",
+              remindersOn
+                ? "border-primary bg-primary"
+                : "border-border bg-muted",
             )}
-            {enabledHere ? "On" : remindersEnabled ? "Saved" : "Off"}
-          </span>
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-4 rounded-full bg-white shadow-sm transition-transform",
+                remindersOn ? "translate-x-[22px]" : "translate-x-[3px]",
+              )}
+            />
+          </button>
         </div>
 
         {uiState === "install-required" ? (
@@ -507,55 +583,6 @@ export function SettingsPushReminders({
         ) : null}
 
         <div className="mt-4 flex flex-wrap items-center gap-2.5">
-          {uiState === "enabled" ? (
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="push-disable"
-              onClick={() => setConfirmingDisable(true)}
-              disabled={busy !== null || !online}
-              aria-busy={busy === "disabling"}
-              className="h-9 rounded-lg px-3.5 text-xs font-semibold"
-            >
-              {busy === "disabling" ? (
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-3.5 animate-spin"
-                />
-              ) : (
-                <BellOff aria-hidden="true" className="size-3.5" />
-              )}
-              {busy === "disabling" ? "Turning off…" : "Turn off on this device"}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              data-testid="push-enable"
-              onClick={() => void handleEnable()}
-              disabled={
-                busy !== null ||
-                !online ||
-                uiState === "checking" ||
-                uiState === "install-required" ||
-                uiState === "unsupported" ||
-                uiState === "unconfigured" ||
-                uiState === "denied"
-              }
-              aria-busy={busy === "enabling"}
-              className="h-9 rounded-lg px-3.5 text-xs font-semibold"
-            >
-              {busy === "enabling" ? (
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-3.5 animate-spin"
-                />
-              ) : (
-                <Bell aria-hidden="true" className="size-3.5" />
-              )}
-              {busy === "enabling" ? "Enabling…" : "Enable Push Reminders"}
-            </Button>
-          )}
-
           {subscriptions.length > 0 &&
           !enabledHere &&
           uiState !== "checking" &&
@@ -564,25 +591,26 @@ export function SettingsPushReminders({
             <Button
               type="button"
               variant="ghost"
-              data-testid="push-disable"
-              onClick={() => setConfirmingDisable(true)}
+              data-testid="push-remove-devices"
+              onClick={() => {
+                setError(null);
+                setPendingToggle("disable");
+              }}
               disabled={busy !== null || !online}
               className="h-9 rounded-lg px-3 text-xs font-medium text-muted-foreground"
             >
               <BellOff aria-hidden="true" className="size-3.5" />
               Remove saved devices
             </Button>
-          ) : (
-            <span
-              data-testid="push-saved-count"
-              className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
-            >
-              <RefreshCw aria-hidden="true" className="size-3" />
-              {configured
-                ? `${savedDevicesLabel} · reminders stop automatically when a Commitment closes`
-                : savedDevicesLabel}
-            </span>
-          )}
+          ) : null}
+          <span
+            data-testid="push-saved-count"
+            className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
+          >
+            {configured
+              ? `${savedDevicesLabel} · reminders stop automatically when a Commitment closes`
+              : savedDevicesLabel}
+          </span>
         </div>
 
         {uiState === "enabled" ? (
@@ -593,20 +621,20 @@ export function SettingsPushReminders({
       </div>
 
       <Dialog
-        open={confirmingDisable}
-        onOpenChange={(open) => {
-          if (!open && busy === null) setConfirmingDisable(false);
-        }}
+        open={pendingToggle !== null}
+        onOpenChange={handleDialogOpenChange}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-serif text-lg font-semibold">
-              Turn off Push Reminders on this device?
+              {pendingToggle === "enable"
+                ? "Turn Commitment reminders on?"
+                : "Turn off Push Reminders on this device?"}
             </DialogTitle>
             <DialogDescription className="leading-relaxed">
-              Sonder will stop sending start and three-hour Deadline reminders
-              to this browser. Your Commitment, Deadline, and Published or
-              Skipped outcomes are unchanged.
+              {pendingToggle === "enable"
+                ? "Sonder will send one push reminder when a Commitment starts, and one about three hours before midnight if it is still unresolved."
+                : "Sonder will stop sending start and three-hour Deadline reminders to this browser. Your Commitment, Deadline, and Published or Skipped outcomes are unchanged."}
             </DialogDescription>
           </DialogHeader>
           {error ? (
@@ -623,27 +651,44 @@ export function SettingsPushReminders({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setConfirmingDisable(false)}
+              onClick={() => handleDialogOpenChange(false)}
               disabled={busy !== null}
             >
-              Keep reminders
+              {pendingToggle === "enable" ? "Cancel" : "Keep reminders"}
             </Button>
             <Button
               type="button"
-              data-testid="push-confirm-disable"
-              onClick={() => void handleDisable()}
+              data-testid={
+                pendingToggle === "enable"
+                  ? "push-confirm-enable"
+                  : "push-confirm-disable"
+              }
+              onClick={confirmToggle}
               disabled={busy !== null}
-              aria-busy={busy === "disabling"}
+              aria-busy={busy !== null}
             >
-              {busy === "disabling" ? (
+              {busy === "enabling" ? (
                 <LoaderCircle
                   aria-hidden="true"
                   className="size-4 animate-spin"
                 />
+              ) : busy === "disabling" ? (
+                <LoaderCircle
+                  aria-hidden="true"
+                  className="size-4 animate-spin"
+                />
+              ) : pendingToggle === "enable" ? (
+                <Bell aria-hidden="true" className="size-4" />
               ) : (
                 <BellOff aria-hidden="true" className="size-4" />
               )}
-              {busy === "disabling" ? "Turning off…" : "Turn off reminders"}
+              {pendingToggle === "enable"
+                ? busy === "enabling"
+                  ? "Turning on…"
+                  : "Turn reminders on"
+                : busy === "disabling"
+                  ? "Turning off…"
+                  : "Turn reminders off"}
             </Button>
           </DialogFooter>
         </DialogContent>
