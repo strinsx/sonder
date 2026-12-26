@@ -56,6 +56,22 @@ export function validateTimezone(value: unknown): string {
   return timezone;
 }
 
+const ALLOWED_PUSH_ENDPOINT_HOSTS = [
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+  "notify.windows.com",
+  "android.googleapis.com",
+] as const;
+
+function isAllowedPushEndpointHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    (ALLOWED_PUSH_ENDPOINT_HOSTS as readonly string[]).includes(host) ||
+    host.endsWith(".notify.windows.com")
+  );
+}
+
 export function validatePushEndpoint(value: unknown): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new ValidationError("A push subscription endpoint is required.");
@@ -74,20 +90,37 @@ export function validatePushEndpoint(value: unknown): string {
       "Push subscription endpoint must be a valid HTTPS URL.",
     );
   }
+  if (parsed.username || parsed.password) {
+    throw new ValidationError(
+      "Push subscription endpoint must not include credentials.",
+    );
+  }
+  if (!isAllowedPushEndpointHost(parsed.hostname)) {
+    throw new ValidationError(
+      "Push subscription endpoint must belong to a supported push service.",
+    );
+  }
   return endpoint;
 }
 
-export function validatePushSubscriptionInput(value: unknown): {
-  endpoint: string;
-  keys: PushSubscriptionKeys;
-} {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new ValidationError("Push subscription must be an object.");
-  }
-  const record = value as Record<string, unknown>;
-  const endpoint = validatePushEndpoint(record.endpoint);
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-  const rawKeys = record.keys;
+function decodeBase64Url(value: string, field: string): Buffer {
+  if (!BASE64URL_PATTERN.test(value)) {
+    throw new ValidationError(
+      `Push subscription ${field} must be valid base64url.`,
+    );
+  }
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value) {
+    throw new ValidationError(
+      `Push subscription ${field} must be valid base64url.`,
+    );
+  }
+  return decoded;
+}
+
+function validatePushKeys(rawKeys: unknown): PushSubscriptionKeys {
   if (
     rawKeys === null ||
     typeof rawKeys !== "object" ||
@@ -100,13 +133,7 @@ export function validatePushSubscriptionInput(value: unknown): {
   const keysRecord = rawKeys as Record<string, unknown>;
   if (
     typeof keysRecord.p256dh !== "string" ||
-    keysRecord.p256dh.trim().length === 0
-  ) {
-    throw new ValidationError(
-      "Push subscription keys must include p256dh and auth.",
-    );
-  }
-  if (
+    keysRecord.p256dh.trim().length === 0 ||
     typeof keysRecord.auth !== "string" ||
     keysRecord.auth.trim().length === 0
   ) {
@@ -114,12 +141,36 @@ export function validatePushSubscriptionInput(value: unknown): {
       "Push subscription keys must include p256dh and auth.",
     );
   }
+  const p256dh = keysRecord.p256dh.trim();
+  const auth = keysRecord.auth.trim();
+  const p256dhBytes = decodeBase64Url(p256dh, "p256dh");
+  if (p256dhBytes.length !== 65 || p256dhBytes[0] !== 0x04) {
+    throw new ValidationError(
+      "Push subscription p256dh must be an uncompressed P-256 public key.",
+    );
+  }
+  const authBytes = decodeBase64Url(auth, "auth");
+  if (authBytes.length !== 16) {
+    throw new ValidationError(
+      "Push subscription auth must be a 16-byte secret.",
+    );
+  }
+  return { p256dh, auth };
+}
+
+export function validatePushSubscriptionInput(value: unknown): {
+  endpoint: string;
+  keys: PushSubscriptionKeys;
+} {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new ValidationError("Push subscription must be an object.");
+  }
+  const record = value as Record<string, unknown>;
+  const endpoint = validatePushEndpoint(record.endpoint);
+
   return {
     endpoint,
-    keys: {
-      p256dh: keysRecord.p256dh.trim(),
-      auth: keysRecord.auth.trim(),
-    },
+    keys: validatePushKeys(record.keys),
   };
 }
 

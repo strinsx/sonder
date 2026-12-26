@@ -13,13 +13,13 @@ const ALICE = {
 };
 
 const DEVICE_A = {
-  endpoint: "https://push.example.test/subscriptions/device-a",
-  keys: { p256dh: "p256dh-a", auth: "auth-a" },
+  endpoint: "https://fcm.googleapis.com/fcm/send/device-a",
+  keys: { p256dh: "BBITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFE", auth: "ERITFBUWFxgZGhscHR4fIA" },
 };
 
 const DEVICE_B = {
-  endpoint: "https://push.example.test/subscriptions/device-b",
-  keys: { p256dh: "p256dh-b", auth: "auth-b" },
+  endpoint: "https://updates.push.services.mozilla.com/wpush/v2/device-b",
+  keys: { p256dh: "BCAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8", auth: "HyAhIiMkJSYnKCkqKywtLg" },
 };
 
 const PROPOSED: ContentDirectionDraft[] = [

@@ -12,10 +12,10 @@ test.afterEach(async ({ request }) => {
   expect(reset.ok()).toBe(true);
 });
 
-const PUSH_ENDPOINT = "https://push.example.test/e2e-device";
+const PUSH_ENDPOINT = "https://fcm.googleapis.com/fcm/send/e2e-device";
 const PUSH_KEYS = {
-  p256dh: "e2e-p256dh-key",
-  auth: "e2e-auth-secret",
+  p256dh: "BFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A",
+  auth: "UFFSU1RVVldYWVpbXF1eXw",
 };
 
 async function completeOnboarding(page: Page) {

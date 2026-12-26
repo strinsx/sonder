@@ -132,8 +132,8 @@ const REFRESHED_DIRECTIONS = [
   },
 ];
 
-const PUSH_ENDPOINT = "https://push.example.test/settings-actions-device";
-const PUSH_KEYS = { p256dh: "settings-p256dh", auth: "settings-auth" };
+const PUSH_ENDPOINT = "https://fcm.googleapis.com/fcm/send/settings-actions-device";
+const PUSH_KEYS = { p256dh: "BAsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUo", auth: "CgsMDQ4PEBESExQVFhcYGQ" };
 
 const originalEnv = {
   localMode: process.env.SONDER_LOCAL_MODE,
@@ -329,7 +329,7 @@ describe("Settings server actions at the server boundary", () => {
     expect(await repo.listPushSubscriptions(BOB.id)).toEqual([bobSubscription]);
 
     const invalid = await subscribePushAction({
-      endpoint: "http://push.example.test/insecure",
+      endpoint: "http://fcm.googleapis.com/fcm/send/insecure",
       keys: PUSH_KEYS,
     });
     expect(invalid).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });

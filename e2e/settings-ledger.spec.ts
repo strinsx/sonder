@@ -234,8 +234,8 @@ async function installMockPushApis(
       });
     },
     {
-      endpoint: "https://push.example.test/settings-ledger-device",
-      keys: { p256dh: "ledger-p256dh", auth: "ledger-auth" },
+      endpoint: "https://fcm.googleapis.com/fcm/send/settings-ledger-device",
+      keys: { p256dh: "BFhZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpc", auth: "V1hZWltcXV5fYGFiY2RlZg" },
       initialPermission: permission,
       isUnsupported: unsupported,
     },

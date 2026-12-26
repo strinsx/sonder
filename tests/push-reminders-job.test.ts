@@ -73,8 +73,8 @@ async function seedLocalOnboardedCreator() {
 
 async function subscribeLocalDevice(service: Awaited<ReturnType<typeof seedLocalOnboardedCreator>>) {
   return service.savePushSubscription(LOCAL_CREATOR_USER.id, {
-    endpoint: "https://push.example.test/local-device",
-    keys: { p256dh: "local-p256dh", auth: "local-auth" },
+    endpoint: "https://fcm.googleapis.com/fcm/send/local-device",
+    keys: { p256dh: "BENERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYI", auth: "QkNERUZHSElKS0xNTk9QUQ" },
   });
 }
 
@@ -116,7 +116,7 @@ describe("Local runtime push reminders and cron route", () => {
         kind: "start",
         creatorId: LOCAL_CREATOR_USER.id,
         commitmentId: locked.commitment!.id,
-        endpoint: "https://push.example.test/local-device",
+        endpoint: "https://fcm.googleapis.com/fcm/send/local-device",
       }),
     ]);
 

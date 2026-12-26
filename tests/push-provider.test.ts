@@ -10,8 +10,8 @@ import type { PushNotificationPayload, PushSubscription } from "@/lib/sonder/typ
 const SUBSCRIPTION: PushSubscription = {
   id: "sub-1",
   creatorId: "creator-1",
-  endpoint: "https://push.example.test/subscriptions/device-a",
-  keys: { p256dh: "p256dh-value", auth: "auth-value" },
+  endpoint: "https://fcm.googleapis.com/fcm/send/device-a",
+  keys: { p256dh: "BEpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiIk", auth: "SUpLTE1OT1BRUlNUVVZXWA" },
   createdAt: "2026-01-15T10:00:00.000Z",
 };
 
