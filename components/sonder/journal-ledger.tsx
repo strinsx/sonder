@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { JournalActivityChart } from "@/components/sonder/charts/journal-activity-chart";
 import { JournalTimezoneSync } from "@/components/sonder/journal-timezone-sync";
 import type {
   Journal,
@@ -644,6 +645,42 @@ export function JournalLedger({ journal }: { journal: Journal }) {
           ))}
         </dl>
       </header>
+
+      {journal.activity.length > 0 ? (
+        <section
+          aria-labelledby="journal-activity-heading"
+          data-testid="journal-activity-section"
+          className="border-b border-[#d9c7ae] bg-[#fbf6ec]/70 px-5 py-5 sm:px-7 sm:py-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <p className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#914426]">
+                <CalendarDays aria-hidden="true" className="size-3.5" />
+                Activity over time
+              </p>
+              <h3
+                id="journal-activity-heading"
+                className="mt-1 font-serif text-xl font-semibold tracking-tight text-[#2f2924]"
+              >
+                Published, Skipped, and Missed.
+              </h3>
+              <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-[#5d4c3d]">
+                One point per Local Day recorded in your Journal, oldest first.
+                Pending days stay zero until you Publish or Skip, or until local
+                midnight closes the day as Missed.
+              </p>
+            </div>
+            <span className="inline-flex shrink-0 items-center rounded-full border border-[#d9c7ae] bg-[#fbf6ec] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6b5b4c]">
+              {journal.activity.length}{" "}
+              {journal.activity.length === 1 ? "Local Day" : "Local Days"}
+            </span>
+          </div>
+
+          <div className="mt-4 rounded-2xl border border-[#d9c7ae] bg-[#fbf6ec] p-4 sm:p-5">
+            <JournalActivityChart activity={journal.activity} />
+          </div>
+        </section>
+      ) : null}
 
       {journal.rows.length === 0 ? (
         <div

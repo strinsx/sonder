@@ -34,6 +34,9 @@ import {
   startDeckAction,
   updateLastViewedIndexAction,
 } from "@/app/actions/today";
+import { CHART_ASPECT_RATIOS } from "@/components/sonder/charts/chart-theme";
+import { DirectionPublishedChart } from "@/components/sonder/charts/direction-published-chart";
+import { WeeklyQuotaChart } from "@/components/sonder/charts/weekly-quota-chart";
 import { CommitmentCountdown } from "@/components/sonder/commitment-timer";
 import { CommitmentDialog } from "@/components/sonder/commitment-dialog";
 import {
@@ -1473,6 +1476,86 @@ export function TodayWorkspace({
           onLocked={handleLocked}
         />
       ) : null}
+
+      <section
+        aria-labelledby="today-overview-heading"
+        data-testid="today-overview"
+        className="mt-8"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-primary">
+              Overview
+            </p>
+            <h2
+              id="today-overview-heading"
+              className="mt-1 font-serif text-xl font-semibold tracking-tight text-foreground sm:text-2xl"
+            >
+              Weekly Quota and Content Directions.
+            </h2>
+            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+              Real Published outcomes from your Content Journal, shown alongside
+              Today&apos;s Deck.
+            </p>
+          </div>
+          <p
+            data-testid="today-weekly-quota-context"
+            className="inline-flex shrink-0 items-center rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-medium text-muted-foreground"
+          >
+            {today.weeklyProgress.publishedCount} Published this week
+            {today.weeklyProgress.weeklyQuota !== null
+              ? ` · ${today.weeklyProgress.weeklyQuota} Weekly Quota`
+              : " · No Weekly Quota"}
+          </p>
+        </div>
+
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <article
+            data-testid="today-weekly-quota-card"
+            className="rounded-2xl border border-border bg-card p-4 sm:p-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-serif text-lg font-semibold tracking-tight text-foreground">
+                  Weekly Quota progress
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  Cumulative Published by Local Day, Monday through Sunday.
+                </p>
+              </div>
+            </div>
+            <div className="mt-3">
+              <WeeklyQuotaChart
+                progress={today.weeklyProgress}
+                testId="today-weekly-quota-chart"
+                aspectRatio={CHART_ASPECT_RATIOS.weeklyQuotaCompact}
+              />
+            </div>
+          </article>
+
+          <article
+            data-testid="today-direction-card"
+            className="rounded-2xl border border-border bg-card p-4 sm:p-5"
+          >
+            <div className="min-w-0">
+              <h3 className="font-serif text-lg font-semibold tracking-tight text-foreground">
+                Published by Content Direction
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Cumulative Published since onboarding, grouped by the Content
+                Direction snapshotted at Lock.
+              </p>
+            </div>
+            <div className="mt-3">
+              <DirectionPublishedChart
+                history={today.directionHistory}
+                testId="today-direction-chart"
+                aspectRatio={CHART_ASPECT_RATIOS.directionPublished}
+              />
+            </div>
+          </article>
+        </div>
+      </section>
 
       <CommitmentDialog
         commitment={today.commitment}
