@@ -7,6 +7,10 @@ import {
   Target,
 } from "lucide-react";
 
+import { CHART_ASPECT_RATIOS } from "@/components/sonder/charts/chart-theme";
+import { DirectionPublishedChart } from "@/components/sonder/charts/direction-published-chart";
+import { PastWeeksChart } from "@/components/sonder/charts/past-weeks-chart";
+import { WeeklyQuotaChart } from "@/components/sonder/charts/weekly-quota-chart";
 import { JournalTimezoneSync } from "@/components/sonder/journal-timezone-sync";
 import type {
   AnalyticsCurrentWeek,
@@ -353,6 +357,44 @@ export function AnalyticsOverview({ analytics }: { analytics: AnalyticsData }) {
 
       <div className="divide-y divide-[#d9c7ae]">
         <section
+          aria-labelledby="analytics-weekly-progress-heading"
+          data-testid="analytics-weekly-progress-section"
+          className="px-5 py-5 sm:px-7 sm:py-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 max-w-2xl">
+              <p className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#914426]">
+                <BarChart3 aria-hidden="true" className="size-3.5" />
+                Weekly Quota progress
+              </p>
+              <h3
+                id="analytics-weekly-progress-heading"
+                className="mt-1 font-serif text-xl font-semibold tracking-tight text-[#2f2924]"
+              >
+                Cumulative Published this week.
+              </h3>
+              <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-[#5d4c3d]">
+                Published outcomes accumulate across this Monday–Sunday local
+                week against your live Weekly Quota. Skipped and Missed days
+                never add to the curve.
+              </p>
+            </div>
+            <span className="inline-flex shrink-0 items-center rounded-full border border-[#d9c7ae] bg-[#fbf6ec] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6b5b4c]">
+              {currentWeek.publishedCount} Published ·{" "}
+              {currentWeek.weeklyQuota ?? "No"} Weekly Quota
+            </span>
+          </div>
+
+          <div className="mt-5 rounded-2xl border border-[#d9c7ae] bg-[#fbf6ec] p-4 sm:p-5">
+            <WeeklyQuotaChart
+              progress={currentWeek}
+              testId="analytics-current-week-chart"
+              aspectRatio={CHART_ASPECT_RATIOS.weeklyQuotaOverview}
+            />
+          </div>
+        </section>
+
+        <section
           aria-labelledby="analytics-past-weeks-heading"
           className="px-5 py-5 sm:px-7 sm:py-6"
         >
@@ -399,14 +441,19 @@ export function AnalyticsOverview({ analytics }: { analytics: AnalyticsData }) {
               </div>
             </div>
           ) : (
-            <ol
-              data-testid="analytics-past-weeks"
-              className="mt-5 grid gap-2"
-            >
-              {pastWeeks.map((week) => (
-                <PastWeekRow key={week.weekStart} week={week} />
-              ))}
-            </ol>
+            <>
+              <div className="mt-5 rounded-2xl border border-[#d9c7ae] bg-[#fbf6ec] p-4 sm:p-5">
+                <PastWeeksChart pastWeeks={pastWeeks} />
+              </div>
+              <ol
+                data-testid="analytics-past-weeks"
+                className="mt-5 grid gap-2"
+              >
+                {pastWeeks.map((week) => (
+                  <PastWeekRow key={week.weekStart} week={week} />
+                ))}
+              </ol>
+            </>
           )}
         </section>
 
@@ -468,41 +515,49 @@ export function AnalyticsOverview({ analytics }: { analytics: AnalyticsData }) {
               </div>
             </div>
           ) : (
-            <ul
-              data-testid="analytics-directions"
-              className="mt-5 grid gap-2 sm:grid-cols-2"
-            >
-              {byDirection.map((direction) => (
-                <li
-                  key={direction.directionName}
-                  data-testid="analytics-direction"
-                  data-direction-name={direction.directionName}
-                  data-active={direction.active ? "true" : "false"}
-                  data-published-count={direction.publishedCount}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[#d9c7ae] bg-[#fbf6ec] px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p
-                      data-testid="analytics-direction-name"
-                      className="truncate text-sm font-semibold tracking-tight text-[#2f2924]"
-                    >
-                      {direction.directionName}
-                    </p>
-                    <p className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#7a6858]">
-                      {direction.active
-                        ? "Active Content Direction"
-                        : "Historical snapshot"}
-                    </p>
-                  </div>
-                  <span
-                    data-testid="analytics-direction-count"
-                    className="shrink-0 rounded-full border border-[#d9c7ae] bg-[#f6eedf] px-2.5 py-1 text-xs font-semibold text-[#5d4c3d]"
+            <>
+              <div className="mt-5 rounded-2xl border border-[#d9c7ae] bg-[#fbf6ec] p-4 sm:p-5">
+                <DirectionPublishedChart
+                  history={analytics.directionHistory}
+                  testId="analytics-direction-chart"
+                />
+              </div>
+              <ul
+                data-testid="analytics-directions"
+                className="mt-5 grid gap-2 sm:grid-cols-2"
+              >
+                {byDirection.map((direction) => (
+                  <li
+                    key={direction.directionName}
+                    data-testid="analytics-direction"
+                    data-direction-name={direction.directionName}
+                    data-active={direction.active ? "true" : "false"}
+                    data-published-count={direction.publishedCount}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[#d9c7ae] bg-[#fbf6ec] px-4 py-3"
                   >
-                    {direction.publishedCount} Published
-                  </span>
-                </li>
-              ))}
-            </ul>
+                    <div className="min-w-0">
+                      <p
+                        data-testid="analytics-direction-name"
+                        className="truncate text-sm font-semibold tracking-tight text-[#2f2924]"
+                      >
+                        {direction.directionName}
+                      </p>
+                      <p className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.12em] text-[#7a6858]">
+                        {direction.active
+                          ? "Active Content Direction"
+                          : "Historical snapshot"}
+                      </p>
+                    </div>
+                    <span
+                      data-testid="analytics-direction-count"
+                      className="shrink-0 rounded-full border border-[#d9c7ae] bg-[#f6eedf] px-2.5 py-1 text-xs font-semibold text-[#5d4c3d]"
+                    >
+                      {direction.publishedCount} Published
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </section>
       </div>

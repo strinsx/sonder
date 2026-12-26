@@ -37,6 +37,7 @@ import {
   localDaysBetween,
   mondayOfWeek,
   nextLocalMidnight,
+  weekDays,
 } from "./time";
 import {
   DEFAULT_SIMILARITY_THRESHOLD,
@@ -187,6 +188,8 @@ export type TodayState = {
   rejectionEvents: RejectionEvent[];
   directions: ContentDirection[];
   profile: CreatorProfile;
+  weeklyProgress: WeeklyQuotaProgress;
+  directionHistory: DirectionPublishedHistory;
 };
 
 export type RejectIdeaInput = {
@@ -265,6 +268,54 @@ export type JournalRow = {
   rejections: JournalRejection[];
 };
 
+export type WeeklyQuotaDay = {
+  localDay: string;
+  publishedCount: number;
+  cumulativePublished: number;
+};
+
+/**
+ * Current Monday-Sunday local week Published progression. `weeklyQuota` is the
+ * Creator's live Weekly Quota for context and is never backfilled for past
+ * days or weeks. Days with no Published outcome, including future days, have
+ * zero counts.
+ */
+export type WeeklyQuotaProgress = {
+  weekStart: string;
+  weekEnd: string;
+  weeklyQuota: number | null;
+  publishedCount: number;
+  days: WeeklyQuotaDay[];
+};
+
+/**
+ * One Content Direction's cumulative Published counts aligned with
+ * `DirectionPublishedHistory.dates`. Only persisted Published outcomes count;
+ * Rejected, Skipped, and Missed days do not add to these series.
+ */
+export type DirectionPublishedSeries = {
+  directionName: string;
+  active: boolean;
+  total: number;
+  counts: number[];
+};
+
+export type DirectionPublishedHistory = {
+  dates: string[];
+  series: DirectionPublishedSeries[];
+};
+
+/**
+ * One Local Day's Published, Skipped, and Missed activity counts derived from
+ * Journal rows. Pending days have zero in all three counts.
+ */
+export type JournalActivityDay = {
+  localDay: string;
+  published: number;
+  skipped: number;
+  missed: number;
+};
+
 export type AnalyticsOptions = {
   timezone?: string;
   now?: Date;
@@ -285,6 +336,7 @@ export type AnalyticsCurrentWeek = {
   remaining: number | null;
   overTarget: number;
   comparison: AnalyticsComparison;
+  days: WeeklyQuotaDay[];
 };
 
 /**
@@ -319,6 +371,7 @@ export type AnalyticsData = {
   currentWeek: AnalyticsCurrentWeek;
   pastWeeks: AnalyticsPastWeek[];
   byDirection: AnalyticsDirectionCount[];
+  directionHistory: DirectionPublishedHistory;
 };
 
 export type Journal = {
@@ -327,6 +380,7 @@ export type Journal = {
   now: string;
   onboardedLocalDay: string | null;
   rows: JournalRow[];
+  activity: JournalActivityDay[];
 };
 
 type NormalizedDeckCard = {
@@ -563,11 +617,176 @@ function todayAvailability(
   };
 }
 
+function onboardingStartDay(profile: CreatorProfile): string | null {
+  const storedTimezone =
+    profile.timezone && isValidTimeZone(profile.timezone)
+      ? profile.timezone
+      : "UTC";
+  const onboardedAtMs =
+    profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
+  return (
+    profile.onboardedLocalDay ??
+    (Number.isFinite(onboardedAtMs)
+      ? localDayString(new Date(onboardedAtMs), storedTimezone)
+      : null)
+  );
+}
+
+function buildWeeklyQuotaProgress(
+  today: string,
+  weeklyQuota: number | null,
+  publishedDays: Set<string>,
+): WeeklyQuotaProgress {
+  const week = isoWeekRange(today);
+  const days: WeeklyQuotaDay[] = [];
+  let cumulative = 0;
+  for (const localDay of weekDays(today)) {
+    const publishedCount = publishedDays.has(localDay) ? 1 : 0;
+    cumulative += publishedCount;
+    days.push({
+      localDay,
+      publishedCount,
+      cumulativePublished: cumulative,
+    });
+  }
+  return {
+    weekStart: week.start,
+    weekEnd: week.end,
+    weeklyQuota,
+    publishedCount: cumulative,
+    days,
+  };
+}
+
+function buildDirectionPublishedHistory(params: {
+  startDay: string | null;
+  today: string;
+  publishedOutcomes: DayOutcome[];
+  commitments: Commitment[];
+  activeDirections: ContentDirection[];
+}): DirectionPublishedHistory {
+  const {
+    startDay,
+    today,
+    publishedOutcomes,
+    commitments,
+    activeDirections,
+  } = params;
+
+  const commitmentById = new Map(
+    commitments.map((commitment) => [commitment.id, commitment]),
+  );
+  const commitmentByDay = new Map(
+    commitments.map((commitment) => [commitment.localDay, commitment]),
+  );
+  const countsByDay = new Map<string, Map<string, number>>();
+  const totalsByName = new Map<string, number>();
+  const publishedDirectionIds = new Set<string>();
+
+  for (const outcome of publishedOutcomes) {
+    const commitment =
+      (outcome.commitmentId
+        ? commitmentById.get(outcome.commitmentId)
+        : undefined) ?? commitmentByDay.get(outcome.localDay);
+    if (!commitment) continue;
+    const directionName = (
+      commitment.directionSnapshot.name ||
+      commitment.ideaSnapshot.directionName ||
+      ""
+    ).trim();
+    if (!directionName) continue;
+    totalsByName.set(directionName, (totalsByName.get(directionName) ?? 0) + 1);
+    const directionId =
+      commitment.directionSnapshot.id || commitment.directionId;
+    if (directionId) publishedDirectionIds.add(directionId);
+    const dayCounts = countsByDay.get(outcome.localDay) ?? new Map();
+    dayCounts.set(directionName, (dayCounts.get(directionName) ?? 0) + 1);
+    countsByDay.set(outcome.localDay, dayCounts);
+  }
+
+  // Start one Local Day before onboarding so a Creator onboarded today still
+  // gets a readable two-point trend starting from zero Published outcomes.
+  const firstDate = startDay
+    ? addLocalDays(startDay, -1)
+    : addLocalDays(today, -1);
+  const rawDates = localDaysBetween(firstDate, today);
+  const dates =
+    rawDates.length >= 2 ? rawDates : [addLocalDays(today, -1), today];
+
+  const activeNames = new Set(
+    activeDirections.map((direction) => direction.name),
+  );
+  const seriesMap = new Map<
+    string,
+    {
+      directionName: string;
+      active: boolean;
+      counts: number[];
+    }
+  >();
+  for (const direction of activeDirections) {
+    if (
+      !totalsByName.has(direction.name) &&
+      publishedDirectionIds.has(direction.id)
+    ) {
+      // The active Content Direction was renamed after Published outcomes
+      // were already recorded under its historical snapshot name; keep the
+      // historical series without adding a duplicate zero active series.
+      continue;
+    }
+    seriesMap.set(direction.name, {
+      directionName: direction.name,
+      active: true,
+      counts: new Array(dates.length).fill(0),
+    });
+  }
+  for (const directionName of totalsByName.keys()) {
+    if (seriesMap.has(directionName)) continue;
+    seriesMap.set(directionName, {
+      directionName,
+      active: activeNames.has(directionName),
+      counts: new Array(dates.length).fill(0),
+    });
+  }
+
+  const runningByName = new Map<string, number>();
+  for (let index = 0; index < dates.length; index += 1) {
+    const dayCounts = countsByDay.get(dates[index]);
+    if (dayCounts) {
+      for (const [directionName, count] of dayCounts) {
+        runningByName.set(
+          directionName,
+          (runningByName.get(directionName) ?? 0) + count,
+        );
+      }
+    }
+    for (const series of seriesMap.values()) {
+      series.counts[index] = runningByName.get(series.directionName) ?? 0;
+    }
+  }
+
+  const series: DirectionPublishedSeries[] = [...seriesMap.values()]
+    .map((series) => ({
+      directionName: series.directionName,
+      active: series.active,
+      total: series.counts[series.counts.length - 1] ?? 0,
+      counts: series.counts,
+    }))
+    .sort(
+      (a, b) =>
+        b.total - a.total ||
+        Number(b.active) - Number(a.active) ||
+        a.directionName.localeCompare(b.directionName),
+    );
+  return { dates, series };
+}
+
 function analyticsCurrentWeek(
   weekStart: string,
   weekEnd: string,
   publishedCount: number,
   weeklyQuota: number | null,
+  days: WeeklyQuotaDay[],
 ): AnalyticsCurrentWeek {
   if (weeklyQuota === null) {
     return {
@@ -578,6 +797,7 @@ function analyticsCurrentWeek(
       remaining: null,
       overTarget: 0,
       comparison: "not_set",
+      days,
     };
   }
   return {
@@ -593,6 +813,7 @@ function analyticsCurrentWeek(
         : publishedCount === weeklyQuota
           ? "at"
           : "above",
+    days,
   };
 }
 
@@ -2294,6 +2515,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       commitment,
       dayOutcome,
     } = params;
+    const startDay = onboardingStartDay(profile);
     const rejectionEvents = await repo.listRejectionEvents(profile.id, {
       localDay,
     });
@@ -2303,6 +2525,44 @@ export function createSonderService(deps: SonderServiceDeps) {
             await repo.listIdeaCards(profile.id, commitment.deckId),
           )
         : cards;
+
+    let publishedDays = new Set<string>();
+    let directionHistory = buildDirectionPublishedHistory({
+      startDay,
+      today: localDay,
+      publishedOutcomes: [],
+      commitments: [],
+      activeDirections: directions,
+    });
+    if (startDay) {
+      const [outcomes, commitments] = await Promise.all([
+        repo.listDayOutcomes(profile.id, {
+          fromLocalDay: startDay,
+          toLocalDay: localDay,
+        }),
+        repo.listCommitments(profile.id, {
+          fromLocalDay: startDay,
+          toLocalDay: localDay,
+        }),
+      ]);
+      const publishedOutcomes = outcomes.filter(
+        (outcome) =>
+          outcome.outcome === "published" &&
+          outcome.localDay >= startDay &&
+          outcome.localDay <= localDay,
+      );
+      publishedDays = new Set(
+        publishedOutcomes.map((outcome) => outcome.localDay),
+      );
+      directionHistory = buildDirectionPublishedHistory({
+        startDay,
+        today: localDay,
+        publishedOutcomes,
+        commitments,
+        activeDirections: directions,
+      });
+    }
+
     return {
       localDay,
       timezone,
@@ -2315,6 +2575,12 @@ export function createSonderService(deps: SonderServiceDeps) {
       rejectionEvents,
       directions,
       profile,
+      weeklyProgress: buildWeeklyQuotaProgress(
+        localDay,
+        profile.weeklyQuota,
+        publishedDays,
+      ),
+      directionHistory,
     };
   }
 
@@ -3480,17 +3746,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       throw new ValidationError("Journal time must be a valid Date.");
     }
 
-    const storedTimezone =
-      profile.timezone && isValidTimeZone(profile.timezone)
-        ? profile.timezone
-        : "UTC";
-    const onboardedAtMs =
-      profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
-    const startDay =
-      profile.onboardedLocalDay ??
-      (Number.isFinite(onboardedAtMs)
-        ? localDayString(new Date(onboardedAtMs), storedTimezone)
-        : null);
+    const startDay = onboardingStartDay(profile);
     const currentLocalDay = localDayString(now, timezone);
     if (!startDay) {
       return {
@@ -3499,6 +3755,7 @@ export function createSonderService(deps: SonderServiceDeps) {
         now: now.toISOString(),
         onboardedLocalDay: null,
         rows: [],
+        activity: [],
       };
     }
 
@@ -3620,6 +3877,13 @@ export function createSonderService(deps: SonderServiceDeps) {
       };
     });
 
+    const activity: JournalActivityDay[] = rows.map((row) => ({
+      localDay: row.localDay,
+      published: row.outcome === "published" ? 1 : 0,
+      skipped: row.outcome === "skipped" ? 1 : 0,
+      missed: row.outcome === "missed" ? 1 : 0,
+    }));
+
     // Newest Local Day first.
     rows.reverse();
     return {
@@ -3628,6 +3892,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       now: now.toISOString(),
       onboardedLocalDay: startDay,
       rows,
+      activity,
     };
   }
 
@@ -3642,17 +3907,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       throw new ValidationError("Analytics time must be a valid Date.");
     }
 
-    const storedTimezone =
-      profile.timezone && isValidTimeZone(profile.timezone)
-        ? profile.timezone
-        : "UTC";
-    const onboardedAtMs =
-      profile.onboardedAt !== null ? Date.parse(profile.onboardedAt) : NaN;
-    const startDay =
-      profile.onboardedLocalDay ??
-      (Number.isFinite(onboardedAtMs)
-        ? localDayString(new Date(onboardedAtMs), storedTimezone)
-        : null);
+    const startDay = onboardingStartDay(profile);
     const today = localDayString(now, timezone);
     const week = isoWeekRange(today);
     const weeklyQuota = profile.weeklyQuota;
@@ -3661,6 +3916,11 @@ export function createSonderService(deps: SonderServiceDeps) {
     });
 
     if (!startDay) {
+      const weeklyProgress = buildWeeklyQuotaProgress(
+        today,
+        weeklyQuota,
+        new Set(),
+      );
       return {
         timezone,
         today,
@@ -3671,6 +3931,7 @@ export function createSonderService(deps: SonderServiceDeps) {
           week.end,
           0,
           weeklyQuota,
+          weeklyProgress.days,
         ),
         pastWeeks: [],
         byDirection: sortAnalyticsDirections(
@@ -3680,6 +3941,13 @@ export function createSonderService(deps: SonderServiceDeps) {
             active: true,
           })),
         ),
+        directionHistory: buildDirectionPublishedHistory({
+          startDay: null,
+          today,
+          publishedOutcomes: [],
+          commitments: [],
+          activeDirections,
+        }),
       };
     }
 
@@ -3793,6 +4061,11 @@ export function createSonderService(deps: SonderServiceDeps) {
       });
     }
 
+    const weeklyProgress = buildWeeklyQuotaProgress(
+      today,
+      weeklyQuota,
+      publishedDays,
+    );
     return {
       timezone,
       today,
@@ -3803,9 +4076,17 @@ export function createSonderService(deps: SonderServiceDeps) {
         week.end,
         countPublished(week.start, week.end),
         weeklyQuota,
+        weeklyProgress.days,
       ),
       pastWeeks,
       byDirection: sortAnalyticsDirections([...directionRows.values()]),
+      directionHistory: buildDirectionPublishedHistory({
+        startDay,
+        today,
+        publishedOutcomes,
+        commitments,
+        activeDirections,
+      }),
     };
   }
 
