@@ -437,32 +437,80 @@ test("route loading files render sweep chart skeletons with matching aspect rati
     }
   }
 
-  await completeOnboarding(page);
+  // Next prefetches each visible link's App Shell (including its loading
+  // fallback). Wait for those prefetches to land, then hold the actual
+  // navigation request behind a gate so the sweep skeleton stays visible
+  // deterministically until we release the response.
+  const prefetched = new Map<string, Promise<void>>();
+  const resolvePrefetch = new Map<string, () => void>();
+  for (const pathname of ["/journal", "/analytics"]) {
+    prefetched.set(
+      pathname,
+      new Promise<void>((resolve) => {
+        resolvePrefetch.set(pathname, resolve);
+      }),
+    );
+  }
+  page.on("response", (response) => {
+    const request = response.request();
+    const url = new URL(request.url());
+    const headers = request.headers();
+    const isPrefetch = Boolean(
+      headers["next-router-prefetch"] ||
+        headers["next-router-segment-prefetch"],
+    );
+    if (
+      isPrefetch &&
+      response.ok() &&
+      prefetched.has(url.pathname)
+    ) {
+      resolvePrefetch.get(url.pathname)?.();
+    }
+  });
 
-  // Abort prefetches and delay normal RSC requests so the route loading UI is
-  // observable deterministically on client-side navigation.
-  let delayMs = 900;
+  const gates = new Map<string, { promise: Promise<void>; release: () => void }>();
+  const gateFor = (pathname: string) => {
+    const existing = gates.get(pathname);
+    if (existing) return existing;
+    let release = () => {};
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gate = { promise, release };
+    gates.set(pathname, gate);
+    return gate;
+  };
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const headers = request.headers();
-    const isRsc = headers["rsc"] === "1";
+    const isRsc = headers["rsc"] === "1" || url.searchParams.has("_rsc");
     const isPrefetch = Boolean(
       headers["next-router-prefetch"] ||
         headers["next-router-segment-prefetch"],
     );
     if (
       isRsc &&
+      !isPrefetch &&
       (url.pathname === "/journal" || url.pathname === "/analytics")
     ) {
-      if (isPrefetch) {
-        await route.abort();
-        return;
-      }
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, delayMs));
+      await gateFor(url.pathname).promise;
     }
     await route.continue();
   });
+
+  await completeOnboarding(page);
+  for (const pathname of ["/journal", "/analytics"]) {
+    await Promise.race([
+      prefetched.get(pathname),
+      new Promise<void>((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`Timed out waiting for ${pathname} prefetch`)),
+          10_000,
+        ),
+      ),
+    ]);
+  }
 
   await page
     .locator('nav[aria-label="Primary"] a[href="/journal"]:visible')
@@ -487,10 +535,10 @@ test("route loading files render sweep chart skeletons with matching aspect rati
     "Loading Published, Skipped, and Missed activity",
   );
   await expect(journalSkeleton.locator("svg").first()).toBeVisible();
+  gateFor("/journal").release();
   await expect(page.getByTestId("journal-ledger")).toBeVisible();
   await expect(journalLoading).toHaveCount(0);
 
-  delayMs = 900;
   await page
     .locator('nav[aria-label="Primary"] a[href="/analytics"]:visible')
     .click();
@@ -512,8 +560,12 @@ test("route loading files render sweep chart skeletons with matching aspect rati
       .getByRole("status"),
   ).toContainText("Loading current-week Weekly Quota progress");
   await expect(
-    page.getByTestId("route-loading-analytics-weekly-quota").locator("svg").first(),
+    page
+      .getByTestId("route-loading-analytics-weekly-quota")
+      .locator("svg")
+      .first(),
   ).toBeVisible();
+  gateFor("/analytics").release();
   await expect(page.getByTestId("analytics-overview")).toBeVisible();
   await expect(analyticsLoading).toHaveCount(0);
 
