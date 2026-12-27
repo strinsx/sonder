@@ -54,7 +54,7 @@ type PushUiState =
   | "enabled"
   | "disabled";
 
-type PendingToggle = "enable" | "disable" | null;
+type PendingToggle = "enable" | "disable" | "remove-all" | null;
 
 export function SettingsPushReminders({
   initialSubscriptions,
@@ -196,6 +196,8 @@ export function SettingsPushReminders({
     setPendingToggle(null);
     if (action === "enable") {
       void handleEnable();
+    } else if (action === "remove-all") {
+      void handleRemoveAll();
     } else {
       void handleDisable();
     }
@@ -345,30 +347,26 @@ export function SettingsPushReminders({
       const localSubscription = registration
         ? await registration.pushManager.getSubscription()
         : null;
-      const endpoints = new Set<string>();
-      if (localSubscription?.endpoint) endpoints.add(localSubscription.endpoint);
-      if (currentEndpoint) endpoints.add(currentEndpoint);
-      if (endpoints.size === 0 && subscriptions.length === 1) {
-        endpoints.add(subscriptions[0].endpoint);
-      }
-      if (endpoints.size === 0) {
-        for (const subscription of subscriptions) {
-          endpoints.add(subscription.endpoint);
-        }
-      }
-      if (endpoints.size === 0) {
+      const endpoint = localSubscription?.endpoint ?? currentEndpoint;
+      if (!endpoint) {
+        const message =
+          "This browser does not have an enabled push subscription to remove.";
+        setError(message);
+        toast.error("Could not turn off push reminders", {
+          description: message,
+        });
         return;
       }
 
-      for (const endpoint of endpoints) {
-        const result = await unsubscribePushAction(endpoint);
-        if (!result.ok) {
-          setError(result.error);
-          toast.error("Could not turn off push reminders", {
-            description: result.error,
-          });
-          return;
-        }
+      // Turning the switch off only removes this browser's endpoint. Other
+      // saved devices stay subscribed until explicitly removed.
+      const result = await unsubscribePushAction(endpoint);
+      if (!result.ok) {
+        setError(result.error);
+        toast.error("Could not turn off push reminders", {
+          description: result.error,
+        });
+        return;
       }
 
       if (localSubscription) {
@@ -379,15 +377,14 @@ export function SettingsPushReminders({
         }
       }
       setSubscriptions((current) =>
-        current.filter((item) => !endpoints.has(item.endpoint)),
+        current.filter((item) => item.endpoint !== endpoint),
       );
       setCurrentEndpoint(null);
-      setRemindersEnabled(
-        subscriptions.some((item) => !endpoints.has(item.endpoint)),
-      );
+      setRemindersEnabled(result.data.remindersEnabled);
       setError(null);
       toast.success("All changes saved", {
-        description: "Commitment reminders are off for this device.",
+        description:
+          "Commitment reminders are off for this device. Other devices stay unchanged.",
       });
       router.refresh();
     } catch {
@@ -409,12 +406,112 @@ export function SettingsPushReminders({
     }
   }
 
+  async function handleRemoveAll() {
+    if (busy) return;
+    if (
+      !online ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
+      setOnline(false);
+      setError(PUSH_OFFLINE_MESSAGE);
+      toast.error("You appear to be offline", {
+        description: "Reconnect to remove saved devices.",
+      });
+      return;
+    }
+
+    const endpoints = subscriptions.map((subscription) => subscription.endpoint);
+    if (endpoints.length === 0) return;
+
+    setBusy("disabling");
+    setError(null);
+    try {
+      const removed = new Set<string>();
+      let firstError: string | null = null;
+      for (const endpoint of endpoints) {
+        const result = await unsubscribePushAction(endpoint);
+        if (result.ok) {
+          removed.add(endpoint);
+        } else if (!firstError) {
+          firstError = result.error;
+        }
+      }
+
+      const remaining = subscriptions.filter(
+        (item) => !removed.has(item.endpoint),
+      );
+      setSubscriptions(remaining);
+      setRemindersEnabled(remaining.length > 0);
+
+      let localSubscription: PushSubscription | null = null;
+      try {
+        const registration = await getPushRegistration();
+        localSubscription = registration
+          ? await registration.pushManager.getSubscription()
+          : null;
+      } catch {
+        localSubscription = null;
+      }
+      if (localSubscription && removed.has(localSubscription.endpoint)) {
+        try {
+          await localSubscription.unsubscribe();
+        } catch {
+          // The server subscription is already removed.
+        }
+      }
+      if (
+        remaining.length === 0 ||
+        (localSubscription && removed.has(localSubscription.endpoint))
+      ) {
+        setCurrentEndpoint(null);
+      }
+
+      if (firstError) {
+        setError(firstError);
+        toast.error("Could not remove every saved device", {
+          description: firstError,
+        });
+        router.refresh();
+        return;
+      }
+      setError(null);
+      toast.success("All changes saved", {
+        description: "Commitment reminders are off for every saved device.",
+      });
+      router.refresh();
+    } catch {
+      const offline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+      if (offline) setOnline(false);
+      const message = offline
+        ? PUSH_OFFLINE_MESSAGE
+        : PUSH_DISABLE_ERROR_MESSAGE;
+      setError(message);
+      toast.error(
+        offline ? "You appear to be offline" : "Could not remove saved devices",
+        { description: message },
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const savedDevicesLabel =
     subscriptions.length === 0
       ? "No saved devices"
       : subscriptions.length === 1
         ? "1 saved device"
         : `${subscriptions.length} saved devices`;
+  const accountSummary =
+    subscriptions.length === 0
+      ? "Reminders off"
+      : remindersEnabled
+        ? `Reminders enabled on ${subscriptions.length} ${
+            subscriptions.length === 1 ? "device" : "devices"
+          }`
+        : `Reminders saved on ${subscriptions.length} ${
+            subscriptions.length === 1 ? "device" : "devices"
+          }`;
 
   return (
     <>
@@ -452,13 +549,16 @@ export function SettingsPushReminders({
                 >
                   Commitment reminders
                 </p>
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {enabledHere ? (
+                <span
+                  data-testid="push-account-summary"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                >
+                  {subscriptions.length > 0 ? (
                     <Check aria-hidden="true" className="size-3 text-primary" />
                   ) : (
                     <Bell aria-hidden="true" className="size-3" />
                   )}
-                  {enabledHere ? "On" : remindersEnabled ? "Saved" : "Off"}
+                  {accountSummary}
                 </span>
               </div>
               <h3
@@ -594,13 +694,13 @@ export function SettingsPushReminders({
               data-testid="push-remove-devices"
               onClick={() => {
                 setError(null);
-                setPendingToggle("disable");
+                setPendingToggle("remove-all");
               }}
               disabled={busy !== null || !online}
               className="h-9 rounded-lg px-3 text-xs font-medium text-muted-foreground"
             >
               <BellOff aria-hidden="true" className="size-3.5" />
-              Remove saved devices
+              Remove all saved devices ({subscriptions.length})
             </Button>
           ) : null}
           <span
@@ -629,12 +729,18 @@ export function SettingsPushReminders({
             <DialogTitle className="font-serif text-lg font-semibold">
               {pendingToggle === "enable"
                 ? "Turn Commitment reminders on?"
-                : "Turn off Push Reminders on this device?"}
+                : pendingToggle === "remove-all"
+                  ? "Remove all saved devices?"
+                  : "Turn off Push Reminders on this device?"}
             </DialogTitle>
             <DialogDescription className="leading-relaxed">
               {pendingToggle === "enable"
                 ? "Sonder will send one push reminder when a Commitment starts, and one about three hours before midnight if it is still unresolved."
-                : "Sonder will stop sending start and three-hour Deadline reminders to this browser. Your Commitment, Deadline, and Published or Skipped outcomes are unchanged."}
+                : pendingToggle === "remove-all"
+                  ? `Sonder will stop sending reminders to all ${subscriptions.length} saved ${
+                      subscriptions.length === 1 ? "device" : "devices"
+                    } on this account, including devices you are not using right now. Your Commitment, Deadline, and Published or Skipped outcomes are unchanged.`
+                  : "Sonder will stop sending start and three-hour Deadline reminders to this browser only. Any other devices you enabled stay subscribed. Your Commitment, Deadline, and Published or Skipped outcomes are unchanged."}
             </DialogDescription>
           </DialogHeader>
           {error ? (
@@ -654,25 +760,26 @@ export function SettingsPushReminders({
               onClick={() => handleDialogOpenChange(false)}
               disabled={busy !== null}
             >
-              {pendingToggle === "enable" ? "Cancel" : "Keep reminders"}
+              {pendingToggle === "enable"
+                ? "Cancel"
+                : pendingToggle === "remove-all"
+                  ? "Cancel"
+                  : "Keep reminders"}
             </Button>
             <Button
               type="button"
               data-testid={
                 pendingToggle === "enable"
                   ? "push-confirm-enable"
-                  : "push-confirm-disable"
+                  : pendingToggle === "remove-all"
+                    ? "push-confirm-remove-all"
+                    : "push-confirm-disable"
               }
               onClick={confirmToggle}
               disabled={busy !== null}
               aria-busy={busy !== null}
             >
-              {busy === "enabling" ? (
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-4 animate-spin"
-                />
-              ) : busy === "disabling" ? (
+              {busy === "enabling" || busy === "disabling" ? (
                 <LoaderCircle
                   aria-hidden="true"
                   className="size-4 animate-spin"
@@ -686,9 +793,13 @@ export function SettingsPushReminders({
                 ? busy === "enabling"
                   ? "Turning on…"
                   : "Turn reminders on"
-                : busy === "disabling"
-                  ? "Turning off…"
-                  : "Turn reminders off"}
+                : pendingToggle === "remove-all"
+                  ? busy === "disabling"
+                    ? "Removing…"
+                    : "Remove all saved devices"
+                  : busy === "disabling"
+                    ? "Turning off…"
+                    : "Turn reminders off"}
             </Button>
           </DialogFooter>
         </DialogContent>
