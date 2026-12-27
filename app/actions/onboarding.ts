@@ -64,6 +64,67 @@ export async function saveOnboardingAnswersAction(
   }
 }
 
+export type SaveOnboardingDraftInput = {
+  language?: unknown;
+  answers?: unknown;
+};
+
+/**
+ * Persist partial onboarding progress as the Creator moves through the steps.
+ * This never completes onboarding or changes its timestamps; completion still
+ * requires all answers, approved Content Directions, and a Weekly Quota.
+ */
+export async function saveOnboardingDraftAction(
+  input: SaveOnboardingDraftInput,
+): Promise<ActionResult<CreatorProfile>> {
+  const user = await requireUser();
+
+  try {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Onboarding draft must be submitted as an object.",
+      };
+    }
+    if (input.language === undefined && input.answers === undefined) {
+      return {
+        ok: false,
+        code: "VALIDATION_ERROR",
+        error: "Onboarding draft must include a language or answers.",
+      };
+    }
+
+    const service = await getSonderService();
+    const existing = await service.ensureProfile(user);
+    if (existing.onboardedAt) {
+      return {
+        ok: false,
+        code: "CONFLICT",
+        error:
+          "Onboarding is already complete. Your original setup and history have been kept.",
+      };
+    }
+    const profile = await service.updateAnswers(user.id, {
+      language: input.language as LanguagePreference | undefined,
+      answers: input.answers as Partial<OnboardingAnswers> | undefined,
+    });
+
+    revalidatePath("/onboarding");
+    return { ok: true, data: profile };
+  } catch (error) {
+    if (error instanceof SonderError) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+    console.error("saveOnboardingDraftAction failed", error);
+    return {
+      ok: false,
+      code: "INTERNAL_ERROR",
+      error: "We could not save your onboarding progress. Please try again.",
+    };
+  }
+}
+
 export async function proposeDirectionsAction(): Promise<
   ActionResult<ContentDirectionDraft[]>
 > {

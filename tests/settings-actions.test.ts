@@ -60,6 +60,7 @@ import {
 import {
   completeOnboardingAction,
   saveOnboardingAnswersAction,
+  saveOnboardingDraftAction,
 } from "@/app/actions/onboarding";
 import {
   updateLanguageAction,
@@ -221,6 +222,70 @@ describe("Settings server actions at the server boundary", () => {
     expect(await service.getProfile(ALICE.id)).toEqual(before);
   });
 
+  it("persists partial onboarding drafts without completing onboarding", async () => {
+    const { service } = createTestService();
+    await service.ensureProfile(ALICE);
+    state.service = service;
+
+    const first = await saveOnboardingDraftAction({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        platforms: ["Instagram"],
+      },
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data).toMatchObject({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        q2: "",
+        platforms: ["Instagram"],
+      },
+      onboardedAt: null,
+      onboardedLocalDay: null,
+      weeklyQuota: null,
+    });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/onboarding");
+
+    // A later partial draft keeps earlier answers and never sets completion
+    // metadata.
+    const second = await saveOnboardingDraftAction({
+      answers: { q2: "Independent creators who want a calmer routine." },
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.data).toMatchObject({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        q2: "Independent creators who want a calmer routine.",
+        platforms: ["Instagram"],
+      },
+      onboardedAt: null,
+      weeklyQuota: null,
+    });
+
+    const beforeInvalid = await service.getProfile(ALICE.id);
+    const invalidInputs: unknown[] = [
+      null,
+      [],
+      {},
+      { language: "Klingon" },
+      { answers: null },
+      { answers: { q1: 42 } },
+    ];
+    for (const invalid of invalidInputs) {
+      const result = await saveOnboardingDraftAction(invalid as never);
+      expect(result).toMatchObject({
+        ok: false,
+        code: "VALIDATION_ERROR",
+      });
+    }
+    expect(await service.getProfile(ALICE.id)).toEqual(beforeInvalid);
+  });
+
   it("rejects onboarding completion and draft saves after onboarding is complete", async () => {
     const { service } = createTestService();
     await seedOnboarded(service);
@@ -238,6 +303,12 @@ describe("Settings server actions at the server boundary", () => {
       answers: ANSWERS,
     });
     expect(draft).toMatchObject({ ok: false, code: "CONFLICT" });
+
+    const partialDraft = await saveOnboardingDraftAction({
+      language: "French",
+      answers: { q1: "A late edit that must not overwrite setup." },
+    });
+    expect(partialDraft).toMatchObject({ ok: false, code: "CONFLICT" });
 
     expect(await service.getProfile(ALICE.id)).toEqual(before);
   });
