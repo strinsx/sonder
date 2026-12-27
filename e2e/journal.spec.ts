@@ -196,12 +196,19 @@ test("Journal shows the day's Published outcome, locked snapshots, timestamps, p
   await expect(rejection.getByTestId("journal-rejected-direction")).toContainText(
     originalDirection,
   );
+  await expect(rejection.getByTestId("journal-rejected-idea")).toHaveAttribute(
+    "data-direction-id",
+    directionId!,
+  );
   await expect(rejection.getByTestId("journal-rejected-hook")).toContainText(
     originalHook,
   );
   await expect(rejection.getByTestId("journal-replacement-direction")).toContainText(
     originalDirection,
   );
+  await expect(
+    rejection.getByTestId("journal-replacement-idea"),
+  ).toHaveAttribute("data-direction-id", directionId!);
   await expect(rejection.getByTestId("journal-replacement-hook")).toContainText(
     replacementHook,
   );

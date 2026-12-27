@@ -325,6 +325,7 @@ describe("Content Journal read model", () => {
         format: card.format,
         platform: card.platform,
       },
+      rejectedDirection: commitment.directionSnapshot,
       replacementIdeaSnapshot: firstReplacement,
       replacementDirection: commitment.directionSnapshot,
       createdAt: "2026-01-15T10:30:00.000Z",
@@ -332,6 +333,7 @@ describe("Content Journal read model", () => {
     expect(row.rejections[1]).toMatchObject({
       commitmentId: commitment.id,
       rejectedIdeaSnapshot: firstReplacement,
+      rejectedDirection: commitment.directionSnapshot,
       replacementIdeaSnapshot: secondReplacement,
       replacementDirection: commitment.directionSnapshot,
       createdAt: "2026-01-15T10:45:00.000Z",
@@ -386,6 +388,10 @@ describe("Content Journal read model", () => {
       ideaSnapshot: {
         directionName: originalIdeaDirectionName,
       },
+    });
+    expect(row.rejections[0].rejectedDirection).toEqual({
+      id: commitment.directionId,
+      name: originalDirectionName,
     });
     expect(row.rejections[0].replacementDirection).toEqual({
       id: commitment.directionId,

@@ -257,6 +257,7 @@ export type JournalRejection = {
   rejectedCardId: string;
   replacementCardId: string;
   rejectedIdeaSnapshot: IdeaSnapshot;
+  rejectedDirection: DirectionSnapshot;
   replacementIdeaSnapshot: IdeaSnapshot;
   replacementDirection: DirectionSnapshot;
   createdAt: string;
@@ -4125,6 +4126,18 @@ export function createSonderService(deps: SonderServiceDeps) {
         const events = eventsByCommitment.get(commitment.id) ?? [];
         const cards = cardsByDeck.get(commitment.deckId);
         for (const event of events) {
+          const rejectedCard = cards?.get(event.rejectedCardId);
+          const rejectedDirection: DirectionSnapshot = {
+            id:
+              rejectedCard?.directionId ||
+              commitment.directionSnapshot.id ||
+              commitment.directionId,
+            name:
+              event.rejectedIdeaSnapshot.directionName ||
+              rejectedCard?.directionName ||
+              commitment.directionSnapshot.name ||
+              commitment.ideaSnapshot.directionName,
+          };
           const replacementCard = cards?.get(event.replacementCardId);
           const replacementIdeaSnapshot = replacementCard
             ? ideaSnapshotFromCard(replacementCard)
@@ -4143,6 +4156,7 @@ export function createSonderService(deps: SonderServiceDeps) {
             rejectedCardId: event.rejectedCardId,
             replacementCardId: event.replacementCardId,
             rejectedIdeaSnapshot: event.rejectedIdeaSnapshot,
+            rejectedDirection,
             replacementIdeaSnapshot,
             replacementDirection,
             createdAt: event.createdAt,
