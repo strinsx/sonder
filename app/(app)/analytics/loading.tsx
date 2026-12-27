@@ -13,6 +13,12 @@ export default function AnalyticsLoading() {
           wide: true,
         },
         {
+          testId: "route-loading-analytics-past-weeks",
+          label: "Loading past-week Published history…",
+          aspectRatio: CHART_ASPECT_RATIOS.pastWeeks,
+          wide: true,
+        },
+        {
           testId: "route-loading-analytics-directions",
           label: "Loading Published by Content Direction…",
           aspectRatio: CHART_ASPECT_RATIOS.directionPublished,

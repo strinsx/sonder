@@ -426,7 +426,7 @@ test("route loading files render sweep chart skeletons with matching aspect rati
     },
     {
       path: "app/(app)/analytics/loading.tsx",
-      aspects: ["weeklyQuotaOverview", "directionPublished"],
+      aspects: ["weeklyQuotaOverview", "pastWeeks", "directionPublished"],
     },
   ];
   for (const route of routes) {
@@ -552,6 +552,9 @@ test("route loading files render sweep chart skeletons with matching aspect rati
     page.getByTestId("route-loading-analytics-weekly-quota"),
   ).toHaveAttribute("data-chart-aspect-ratio", "3 / 1");
   await expect(
+    page.getByTestId("route-loading-analytics-past-weeks"),
+  ).toHaveAttribute("data-chart-aspect-ratio", "5 / 2");
+  await expect(
     page.getByTestId("route-loading-analytics-directions"),
   ).toHaveAttribute("data-chart-aspect-ratio", "5 / 2");
   await expect(
@@ -561,7 +564,18 @@ test("route loading files render sweep chart skeletons with matching aspect rati
   ).toContainText("Loading current-week Weekly Quota progress");
   await expect(
     page
+      .getByTestId("route-loading-analytics-past-weeks")
+      .getByRole("status"),
+  ).toContainText("Loading past-week Published history");
+  await expect(
+    page
       .getByTestId("route-loading-analytics-weekly-quota")
+      .locator("svg")
+      .first(),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByTestId("route-loading-analytics-past-weeks")
       .locator("svg")
       .first(),
   ).toBeVisible();
