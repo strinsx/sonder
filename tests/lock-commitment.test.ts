@@ -487,6 +487,157 @@ describe("Lock a Content Idea and snapshot the Commitment", () => {
     ]);
   });
 
+  it("allows westward travel Actions using the device Local Day before timezone sync", async () => {
+    const { service, repo, setNow } = createTestService(
+      new Date("2026-01-16T05:00:00.000Z"),
+    );
+    await seedOnboarding(service, ALICE, "Asia/Tokyo");
+
+    // Device reports Los Angeles while the stored profile timezone is still Tokyo.
+    const started = await service.startDeck(ALICE.id, {
+      timezone: "America/Los_Angeles",
+    });
+    expect(started.localDay).toBe("2026-01-15");
+    const card = started.cards[0];
+    const locked = await service.lockIdea(ALICE.id, {
+      deckId: started.deck!.id,
+      cardId: card.id,
+      timezone: "America/Los_Angeles",
+    });
+    expect(locked.commitment).toMatchObject({
+      localDay: "2026-01-15",
+      lockedAt: "2026-01-16T05:00:00.000Z",
+      deadlineAt: "2026-01-16T08:00:00.000Z",
+    });
+    expect((await service.getProfile(ALICE.id))?.timezone).toBe("Asia/Tokyo");
+
+    setNow(new Date("2026-01-16T06:00:00.000Z"));
+    const skipped = await service.skipDay(ALICE.id, {
+      timezone: "America/Los_Angeles",
+      commitmentId: locked.commitment!.id,
+    });
+    expect(skipped.dayOutcome).toMatchObject({
+      localDay: "2026-01-15",
+      outcome: "skipped",
+      commitmentId: locked.commitment!.id,
+    });
+    expect(
+      (await repo.getCommitment(ALICE.id, locked.commitment!.id))?.deadlineAt,
+    ).toBe("2026-01-16T08:00:00.000Z");
+  });
+
+  it("preserves a Deck and active Commitment with a future Deadline when a same-day Deck expired", async () => {
+    const { service, repo, provider, setNow } = createTestService(
+      new Date("2026-01-15T10:00:00.000Z"),
+    );
+    await seedOnboarding(service, ALICE, "Asia/Tokyo");
+    const started = await service.startDeck(ALICE.id, {
+      timezone: "Asia/Tokyo",
+    });
+    expect(started.deck?.expiresAt).toBe("2026-01-15T15:00:00.000Z");
+    const card = started.cards[0];
+    // Locking with Los Angeles uses the same Local Day string but a later
+    // absolute Deadline than the Deck expiry.
+    const locked = await service.lockIdea(ALICE.id, {
+      deckId: started.deck!.id,
+      cardId: card.id,
+      timezone: "America/Los_Angeles",
+    });
+    const commitment = locked.commitment!;
+    expect(commitment).toMatchObject({
+      localDay: "2026-01-15",
+      deadlineAt: "2026-01-16T08:00:00.000Z",
+    });
+
+    // The Deck has now expired, but the Commitment Deadline is still in the future.
+    setNow(new Date("2026-01-15T16:00:00.000Z"));
+    const after = await service.startDeck(ALICE.id, {
+      timezone: "America/Los_Angeles",
+    });
+
+    expect(provider.deckCalls).toHaveLength(1);
+    expect(after.deck?.id).toBe(started.deck!.id);
+    expect(after.commitment).toMatchObject({
+      id: commitment.id,
+      status: "active",
+      deadlineAt: "2026-01-16T08:00:00.000Z",
+    });
+    expect(
+      await repo.getCommitmentForLocalDay(ALICE.id, "2026-01-15"),
+    ).toMatchObject({
+      id: commitment.id,
+      status: "active",
+      deadlineAt: "2026-01-16T08:00:00.000Z",
+    });
+  });
+
+  it("keeps Commitment and Day Outcome one-per-day under concurrent Lock and Skip", async () => {
+    const { service, repo } = createTestService(
+      new Date("2026-01-15T10:00:00.000Z"),
+    );
+    await seedOnboarding(service);
+    const started = await service.startDeck(ALICE.id, { timezone: "UTC" });
+    const card = started.cards[0];
+
+    const originalOutcome = repo.getDayOutcomeForLocalDay.bind(repo);
+    let arrivals = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    repo.getDayOutcomeForLocalDay = async (...args) => {
+      const result = await originalOutcome(...args);
+      arrivals += 1;
+      if (arrivals === 2) {
+        release();
+      } else if (arrivals === 1) {
+        await barrier;
+      }
+      return result;
+    };
+
+    const results = await Promise.allSettled([
+      service.lockIdea(ALICE.id, {
+        deckId: started.deck!.id,
+        cardId: card.id,
+        timezone: "UTC",
+      }),
+      service.skipDay(ALICE.id, { timezone: "UTC" }),
+    ]);
+    repo.getDayOutcomeForLocalDay = originalOutcome;
+
+    expect(
+      results.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    const commitment = await repo.getCommitmentForLocalDay(
+      ALICE.id,
+      "2026-01-15",
+    );
+    const outcome = await repo.getDayOutcomeForLocalDay(
+      ALICE.id,
+      "2026-01-15",
+    );
+    const cardAfter = (await repo.listIdeaCards(ALICE.id, started.deck!.id)).find(
+      (item) => item.id === card.id,
+    );
+    expect(Boolean(commitment) !== Boolean(outcome)).toBe(true);
+    if (outcome) {
+      expect(outcome).toMatchObject({
+        localDay: "2026-01-15",
+        outcome: "skipped",
+        commitmentId: null,
+      });
+      expect(commitment).toBeNull();
+      expect(cardAfter?.state).toBe("available");
+    } else {
+      expect(commitment).toMatchObject({
+        ideaCardId: card.id,
+        status: "active",
+      });
+      expect(cardAfter?.state).toBe("locked");
+    }
+  });
+
   it("does not modify any persisted state when validation fails", async () => {
     const { repo, service } = createTestService();
     await seedOnboarding(service);

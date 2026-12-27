@@ -58,6 +58,10 @@ import {
   unsubscribePushAction,
 } from "@/app/actions/reminders";
 import {
+  completeOnboardingAction,
+  saveOnboardingAnswersAction,
+} from "@/app/actions/onboarding";
+import {
   updateLanguageAction,
   updateWeeklyQuotaAction,
 } from "@/app/actions/settings";
@@ -214,6 +218,27 @@ describe("Settings server actions at the server boundary", () => {
         code: "VALIDATION_ERROR",
       });
     }
+    expect(await service.getProfile(ALICE.id)).toEqual(before);
+  });
+
+  it("rejects onboarding completion and draft saves after onboarding is complete", async () => {
+    const { service } = createTestService();
+    await seedOnboarded(service);
+    state.service = service;
+    const before = await service.getProfile(ALICE.id);
+
+    const complete = await completeOnboardingAction({
+      quota: 6,
+      timezone: "UTC",
+    });
+    expect(complete).toMatchObject({ ok: false, code: "CONFLICT" });
+
+    const draft = await saveOnboardingAnswersAction({
+      language: "French",
+      answers: ANSWERS,
+    });
+    expect(draft).toMatchObject({ ok: false, code: "CONFLICT" });
+
     expect(await service.getProfile(ALICE.id)).toEqual(before);
   });
 

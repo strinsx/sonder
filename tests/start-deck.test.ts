@@ -468,19 +468,18 @@ describe("Deck generation validation, retry, and failure handling", () => {
     expect(new Set(counts.values())).toEqual(new Set([7, 6]));
   });
 
-  it("retries partial or malformed provider output with backoff until a complete Deck is returned", async () => {
+  it("retries malformed provider output with backoff until a valid Deck is returned", async () => {
     const delays: number[] = [];
     const probe = createTestService();
     const directions = await seedOnboardingAnswers(probe.service);
     const complete = buildRoundRobinCards(directions, 20);
-    const partial = complete.slice(0, 19);
     const wrongDirection: GeneratedIdeaCard[] = complete.map((card, index) =>
       index === 0
         ? { ...card, directionName: "Not an active direction" }
         : card,
     );
     const provider = new FakeContentProvider({
-      deckResponses: [partial, wrongDirection, complete],
+      deckResponses: [wrongDirection, complete],
     });
     const { service } = createTestService({
       provider,
@@ -494,9 +493,59 @@ describe("Deck generation validation, retry, and failure handling", () => {
 
     const state = await service.startDeck(ALICE.id, { timezone: "UTC" });
 
-    expect(provider.deckCalls).toHaveLength(3);
-    expect(delays).toEqual([250, 500]);
+    expect(provider.deckCalls).toHaveLength(2);
+    expect(delays).toEqual([250]);
     expect(state.cards).toHaveLength(20);
+  });
+
+  it("accepts and persists a valid short Deck within the 1 to 20 card schema", async () => {
+    const probe = createTestService();
+    const directions = await seedOnboardingAnswers(probe.service);
+    const shortDeck = buildRoundRobinCards(directions, 5);
+    const provider = new FakeContentProvider({
+      deckResponses: [shortDeck],
+    });
+    const { service } = createTestService({ provider });
+    await seedOnboardingAnswers(service);
+
+    const state = await service.startDeck(ALICE.id, { timezone: "UTC" });
+
+    expect(provider.deckCalls).toHaveLength(1);
+    expect(state.cards).toHaveLength(5);
+    expect(state.cards.map((card) => card.position)).toEqual([0, 1, 2, 3, 4]);
+    const directionCounts = new Map<string, number>();
+    for (const card of state.cards) {
+      directionCounts.set(
+        card.directionId,
+        (directionCounts.get(card.directionId) ?? 0) + 1,
+      );
+    }
+    expect(
+      directions.map((direction) => directionCounts.get(direction.id)),
+    ).toEqual([2, 2, 1]);
+  });
+
+  it("treats an empty provider Deck as transient and retries before failing", async () => {
+    const delays: number[] = [];
+    const provider = new FakeContentProvider({
+      deckResponses: [[], []],
+    });
+    const { service } = createTestService({
+      provider,
+      retry: {
+        maxAttempts: 2,
+        sleep: async (delayMs) => {
+          delays.push(delayMs);
+        },
+      },
+    });
+    await seedOnboardingAnswers(service);
+
+    await expect(
+      service.startDeck(ALICE.id, { timezone: "UTC" }),
+    ).rejects.toBeInstanceOf(GenerationError);
+    expect(provider.deckCalls).toHaveLength(2);
+    expect(delays).toEqual([250]);
   });
 
   it("retries transient provider errors with exponential backoff", async () => {

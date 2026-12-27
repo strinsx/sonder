@@ -35,7 +35,15 @@ export async function saveOnboardingAnswersAction(
     }
 
     const service = await getSonderService();
-    await service.ensureProfile(user);
+    const existing = await service.ensureProfile(user);
+    if (existing.onboardedAt) {
+      return {
+        ok: false,
+        code: "CONFLICT",
+        error:
+          "Onboarding is already complete. Your original setup and history have been kept.",
+      };
+    }
     const profile = await service.updateAnswers(user.id, {
       language: input.language,
       answers: input.answers,
@@ -160,7 +168,15 @@ export async function completeOnboardingAction(
     }
 
     const service = await getSonderService();
-    await service.ensureProfile(user);
+    const existing = await service.ensureProfile(user);
+    if (existing.onboardedAt) {
+      return {
+        ok: false,
+        code: "CONFLICT",
+        error:
+          "Onboarding is already complete. Your original setup and history have been kept.",
+      };
+    }
     const profile = await service.completeOnboarding(user.id, {
       quota: input.quota,
       timezone: input.timezone,

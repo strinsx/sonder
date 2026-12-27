@@ -319,7 +319,12 @@ export type PushSubscription = {
 
 export type PushReminderKind = "start" | "three_hour";
 
-export type CommitmentReminderStatus = "pending" | "sent" | "cancelled";
+export type CommitmentReminderStatus =
+  | "pending"
+  | "processing"
+  | "sent"
+  | "cancelled"
+  | "failed";
 
 export type CommitmentReminder = {
   id: string;

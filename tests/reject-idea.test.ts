@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ConflictError,
   DayFinalizedError,
   GenerationError,
   NotFoundError,
@@ -749,6 +750,65 @@ describe("Reject the active Content Idea", () => {
         commitmentId: commitment.id,
       }),
     ).toEqual([]);
+  });
+
+  it("does not overwrite a Publish that wins during slow replacement generation", async () => {
+    const { repo, service, provider } = createTestService();
+    await seedOnboarding(service);
+    const { started, commitment } = await startDeckAndLock(service);
+    // Exhaust cached same-direction ideas so rejection must call the provider.
+    const allCards = await repo.listIdeaCards(ALICE.id, started.deck!.id);
+    for (const card of allCards) {
+      if (
+        card.id !== commitment.ideaCardId &&
+        card.directionId === commitment.directionId
+      ) {
+        await repo.deleteIdeaCard(ALICE.id, card.id);
+      }
+    }
+
+    const originalGenerateReplacement =
+      provider.generateReplacement.bind(provider);
+    let signalEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    provider.generateReplacement = async (input) => {
+      signalEntered();
+      await gate;
+      return originalGenerateReplacement(input);
+    };
+
+    const rejection = service.rejectIdea(ALICE.id, {
+      commitmentId: commitment.id,
+    });
+    await entered;
+    await service.publishCommitment(ALICE.id, {
+      commitmentId: commitment.id,
+      noteOrLink: "Published during rejection generation.",
+    });
+    release();
+    await expect(rejection).rejects.toBeInstanceOf(DayFinalizedError);
+
+    const published = await repo.getCommitment(ALICE.id, commitment.id);
+    expect(published).toMatchObject({
+      status: "published",
+      publishNoteOrLink: "Published during rejection generation.",
+    });
+    expect(
+      await repo.listRejectionEvents(ALICE.id, {
+        commitmentId: commitment.id,
+      }),
+    ).toEqual([]);
+    const cards = await repo.listIdeaCards(ALICE.id, started.deck!.id);
+    expect(cards.find((item) => item.id === commitment.ideaCardId)?.state).toBe(
+      "published",
+    );
+    expect(cards.some((item) => item.isFresh)).toBe(false);
   });
 
   it("rolls back card and Commitment updates when logging the Rejection event fails", async () => {

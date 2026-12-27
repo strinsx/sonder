@@ -565,21 +565,19 @@ describe("Content Journal read model", () => {
     ).resolves.toEqual([]);
     await expect(repo.listRejectionEvents(BOB.id)).resolves.toEqual([]);
 
-    await repo.insertDayOutcome({
-      id: "range-day-outcome",
-      creatorId: ALICE.id,
-      localDay: "2026-01-16",
-      outcome: "skipped",
-      outcomeAt: "2026-01-16T11:00:00.000Z",
+    setNow(new Date("2026-01-16T11:00:00.000Z"));
+    const skipped = await service.skipDay(ALICE.id, {
+      timezone: "UTC",
       commitmentId: second.commitment.id,
-      createdAt: "2026-01-16T11:00:00.000Z",
     });
     await expect(
       repo.listDayOutcomes(ALICE.id, {
         fromLocalDay: "2026-01-16",
         toLocalDay: "2026-01-16",
       }),
-    ).resolves.toMatchObject([{ id: "range-day-outcome", localDay: "2026-01-16" }]);
+    ).resolves.toMatchObject([
+      { id: skipped.dayOutcome?.id, localDay: "2026-01-16" },
+    ]);
     await expect(repo.listDayOutcomes(BOB.id)).resolves.toEqual([]);
   });
 });

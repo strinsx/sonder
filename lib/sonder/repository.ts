@@ -47,6 +47,38 @@ export type ListCommitmentRemindersOptions = {
   kind?: PushReminderKind;
 };
 
+export type CommitmentCondition = {
+  status?: CommitmentStatus;
+  ideaCardId?: string;
+  resolvedAt?: string | null;
+  threeHourReminderSentAtIsNull?: boolean;
+};
+
+export type CommitmentPatch = Partial<
+  Pick<
+    Commitment,
+    | "ideaCardId"
+    | "ideaSnapshot"
+    | "status"
+    | "resolvedAt"
+    | "publishNoteOrLink"
+    | "threeHourReminderSentAt"
+    | "updatedAt"
+  >
+>;
+
+export type IdeaCardCondition = {
+  state?: IdeaCardState;
+  updatedAt?: string;
+};
+
+export type CommitmentReminderPatch = Partial<
+  Pick<
+    CommitmentReminder,
+    "dueAt" | "status" | "sentAt" | "cancelledAt" | "updatedAt"
+  >
+>;
+
 /**
  * Persistence boundary for Sonder. Later tickets extend this interface with the
  * remaining domain collections (Decks, Commitments, Journal, push).
@@ -96,6 +128,14 @@ export interface SonderRepository {
   ): Promise<IdeaCard[]>;
   insertIdeaCard(card: IdeaCard): Promise<IdeaCard>;
   updateIdeaCard(card: IdeaCard): Promise<IdeaCard>;
+  /**
+   * Updates a Content Idea only when its persisted state still matches the
+   * caller's expected state/timestamp. Returns null when another request won.
+   */
+  updateIdeaCardConditional(
+    card: IdeaCard,
+    expected: IdeaCardCondition,
+  ): Promise<IdeaCard | null>;
   deleteIdeaCard(creatorId: string, cardId: string): Promise<void>;
   /**
    * Persists a Deck and all of its Content Ideas atomically. If any card
@@ -123,6 +163,16 @@ export interface SonderRepository {
   ): Promise<Commitment[]>;
   insertCommitment(commitment: Commitment): Promise<Commitment>;
   updateCommitment(commitment: Commitment): Promise<Commitment>;
+  /**
+   * Applies only the supplied Commitment fields when the persisted row still
+   * matches every condition. Returns null when the condition no longer holds.
+   */
+  updateCommitmentConditional(
+    creatorId: string,
+    commitmentId: string,
+    condition: CommitmentCondition,
+    patch: CommitmentPatch,
+  ): Promise<Commitment | null>;
   getDayOutcomeForLocalDay(
     creatorId: string,
     localDay: string,
@@ -159,4 +209,14 @@ export interface SonderRepository {
   updateCommitmentReminder(
     reminder: CommitmentReminder,
   ): Promise<CommitmentReminder>;
+  /**
+   * Applies only the supplied reminder fields when its status is one of the
+   * expected statuses. Returns null when another worker owns the transition.
+   */
+  updateCommitmentReminderConditional(
+    creatorId: string,
+    reminderId: string,
+    expectedStatuses: CommitmentReminderStatus[],
+    patch: CommitmentReminderPatch,
+  ): Promise<CommitmentReminder | null>;
 }

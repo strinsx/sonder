@@ -2,6 +2,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  CommitmentCondition,
+  CommitmentPatch,
+  CommitmentReminderPatch,
+  IdeaCardCondition,
   ListCommitmentRemindersOptions,
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
@@ -403,19 +407,7 @@ export class SupabaseRepository implements SonderRepository {
   async updateIdeaCard(card: IdeaCard): Promise<IdeaCard> {
     const { data, error } = await this.client
       .from("idea_cards")
-      .update({
-        direction_id: card.directionId,
-        direction_name: card.directionName,
-        hook: card.hook,
-        angle: card.angle,
-        format: card.format,
-        platform: card.platform,
-        position: card.position,
-        embedding: card.embedding,
-        state: card.state,
-        is_fresh: card.isFresh,
-        updated_at: card.updatedAt,
-      })
+      .update(ideaCardPatchToRow(card))
       .eq("id", card.id)
       .eq("creator_id", card.creatorId)
       .select("*")
@@ -430,6 +422,35 @@ export class SupabaseRepository implements SonderRepository {
     }
     if (!data) throw new NotFoundError("Content Idea not found.");
     return ideaCardFromRow(data);
+  }
+
+  async updateIdeaCardConditional(
+    card: IdeaCard,
+    expected: IdeaCardCondition,
+  ): Promise<IdeaCard | null> {
+    let query = this.client
+      .from("idea_cards")
+      .update(ideaCardPatchToRow(card))
+      .eq("id", card.id)
+      .eq("creator_id", card.creatorId);
+    if (expected.state !== undefined) {
+      query = query.eq("state", expected.state);
+    }
+    if (expected.updatedAt !== undefined) {
+      query = query.eq("updated_at", expected.updatedAt);
+    }
+    const { data, error } = await query
+      .select("*")
+      .maybeSingle<IdeaCardRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+      throw error;
+    }
+    return data ? ideaCardFromRow(data) : null;
   }
 
   async deleteIdeaCard(creatorId: string, cardId: string): Promise<void> {
@@ -496,6 +517,21 @@ export class SupabaseRepository implements SonderRepository {
       .maybeSingle<DeckRow>();
     if (previousError) throw previousError;
     if (!previous) throw new NotFoundError("Deck not found.");
+
+    const { data: existingCommitment, error: commitmentError } =
+      await this.client
+        .from("commitments")
+        .select("id")
+        .eq("creator_id", deck.creatorId)
+        .eq("deck_id", previousDeckId)
+        .limit(1)
+        .maybeSingle<{ id: string }>();
+    if (commitmentError) throw commitmentError;
+    if (existingCommitment) {
+      throw new ConflictError(
+        "A Deck with a Commitment cannot be replaced.",
+      );
+    }
 
     const { error: deleteError } = await this.client
       .from("decks")
@@ -580,21 +616,7 @@ export class SupabaseRepository implements SonderRepository {
   async updateCommitment(commitment: Commitment): Promise<Commitment> {
     const { data, error } = await this.client
       .from("commitments")
-      .update({
-        deck_id: commitment.deckId,
-        local_day: commitment.localDay,
-        idea_card_id: commitment.ideaCardId,
-        direction_id: commitment.directionId,
-        idea_snapshot: commitment.ideaSnapshot,
-        direction_snapshot: commitment.directionSnapshot,
-        locked_at: commitment.lockedAt,
-        deadline_at: commitment.deadlineAt,
-        status: commitment.status,
-        resolved_at: commitment.resolvedAt,
-        publish_note_or_link: commitment.publishNoteOrLink,
-        three_hour_reminder_sent_at: commitment.threeHourReminderSentAt,
-        updated_at: commitment.updatedAt,
-      })
+      .update(commitmentPatchToRow(commitment))
       .eq("id", commitment.id)
       .eq("creator_id", commitment.creatorId)
       .select("*")
@@ -609,6 +631,45 @@ export class SupabaseRepository implements SonderRepository {
     }
     if (!data) throw new NotFoundError("Commitment not found.");
     return commitmentFromRow(data);
+  }
+
+  async updateCommitmentConditional(
+    creatorId: string,
+    commitmentId: string,
+    condition: CommitmentCondition,
+    patch: CommitmentPatch,
+  ): Promise<Commitment | null> {
+    let query = this.client
+      .from("commitments")
+      .update(commitmentPatchToRow(patch))
+      .eq("id", commitmentId)
+      .eq("creator_id", creatorId);
+    if (condition.status !== undefined) {
+      query = query.eq("status", condition.status);
+    }
+    if (condition.ideaCardId !== undefined) {
+      query = query.eq("idea_card_id", condition.ideaCardId);
+    }
+    if (condition.resolvedAt === null) {
+      query = query.is("resolved_at", null);
+    } else if (condition.resolvedAt !== undefined) {
+      query = query.eq("resolved_at", condition.resolvedAt);
+    }
+    if (condition.threeHourReminderSentAtIsNull === true) {
+      query = query.is("three_hour_reminder_sent_at", null);
+    }
+    const { data, error } = await query
+      .select("*")
+      .maybeSingle<CommitmentRow>();
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError(
+          "A Commitment already exists for this Creator and Local Day.",
+        );
+      }
+      throw error;
+    }
+    return data ? commitmentFromRow(data) : null;
   }
 
   async getDayOutcomeForLocalDay(
@@ -913,13 +974,7 @@ export class SupabaseRepository implements SonderRepository {
   ): Promise<CommitmentReminder> {
     const { data, error } = await this.client
       .from("commitment_reminders")
-      .update({
-        due_at: reminder.dueAt,
-        status: reminder.status,
-        sent_at: reminder.sentAt,
-        cancelled_at: reminder.cancelledAt,
-        updated_at: reminder.updatedAt,
-      })
+      .update(commitmentReminderPatchToRow(reminder))
       .eq("id", reminder.id)
       .eq("creator_id", reminder.creatorId)
       .select("*")
@@ -927,6 +982,25 @@ export class SupabaseRepository implements SonderRepository {
     if (error) throw error;
     if (!data) throw new NotFoundError("Commitment reminder not found.");
     return commitmentReminderFromRow(data);
+  }
+
+  async updateCommitmentReminderConditional(
+    creatorId: string,
+    reminderId: string,
+    expectedStatuses: CommitmentReminderStatus[],
+    patch: CommitmentReminderPatch,
+  ): Promise<CommitmentReminder | null> {
+    if (expectedStatuses.length === 0) return null;
+    const { data, error } = await this.client
+      .from("commitment_reminders")
+      .update(commitmentReminderPatchToRow(patch))
+      .eq("id", reminderId)
+      .eq("creator_id", creatorId)
+      .in("status", expectedStatuses)
+      .select("*")
+      .maybeSingle<CommitmentReminderRow>();
+    if (error) throw error;
+    return data ? commitmentReminderFromRow(data) : null;
   }
 }
 
@@ -970,6 +1044,22 @@ function ideaCardToRow(card: IdeaCard): IdeaCardRow {
     state: card.state,
     is_fresh: card.isFresh,
     created_at: card.createdAt,
+    updated_at: card.updatedAt,
+  };
+}
+
+function ideaCardPatchToRow(card: IdeaCard): Record<string, unknown> {
+  return {
+    direction_id: card.directionId,
+    direction_name: card.directionName,
+    hook: card.hook,
+    angle: card.angle,
+    format: card.format,
+    platform: card.platform,
+    position: card.position,
+    embedding: card.embedding,
+    state: card.state,
+    is_fresh: card.isFresh,
     updated_at: card.updatedAt,
   };
 }
@@ -1031,6 +1121,30 @@ function commitmentToRow(commitment: Commitment): CommitmentRow {
     created_at: commitment.createdAt,
     updated_at: commitment.updatedAt,
   };
+}
+
+function commitmentPatchToRow(
+  patch: CommitmentPatch | Commitment,
+): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  if ("deckId" in patch) row.deck_id = patch.deckId;
+  if ("localDay" in patch) row.local_day = patch.localDay;
+  if ("ideaCardId" in patch) row.idea_card_id = patch.ideaCardId;
+  if ("directionId" in patch) row.direction_id = patch.directionId;
+  if ("ideaSnapshot" in patch) row.idea_snapshot = patch.ideaSnapshot;
+  if ("directionSnapshot" in patch) row.direction_snapshot = patch.directionSnapshot;
+  if ("lockedAt" in patch) row.locked_at = patch.lockedAt;
+  if ("deadlineAt" in patch) row.deadline_at = patch.deadlineAt;
+  if ("status" in patch) row.status = patch.status;
+  if ("resolvedAt" in patch) row.resolved_at = patch.resolvedAt;
+  if ("publishNoteOrLink" in patch) {
+    row.publish_note_or_link = patch.publishNoteOrLink;
+  }
+  if ("threeHourReminderSentAt" in patch) {
+    row.three_hour_reminder_sent_at = patch.threeHourReminderSentAt;
+  }
+  if ("updatedAt" in patch) row.updated_at = patch.updatedAt;
+  return row;
 }
 
 function snapshotObject(value: unknown): Record<string, unknown> {
@@ -1181,9 +1295,28 @@ function commitmentReminderToRow(
   };
 }
 
+function commitmentReminderPatchToRow(
+  patch: CommitmentReminderPatch | CommitmentReminder,
+): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  if ("dueAt" in patch) row.due_at = patch.dueAt;
+  if ("status" in patch) row.status = patch.status;
+  if ("sentAt" in patch) row.sent_at = patch.sentAt;
+  if ("cancelledAt" in patch) row.cancelled_at = patch.cancelledAt;
+  if ("updatedAt" in patch) row.updated_at = patch.updatedAt;
+  return row;
+}
+
 function commitmentReminderFromRow(
   row: CommitmentReminderRow,
 ): CommitmentReminder {
+  const status: CommitmentReminderStatus =
+    row.status === "processing" ||
+    row.status === "sent" ||
+    row.status === "cancelled" ||
+    row.status === "failed"
+      ? row.status
+      : "pending";
   return {
     id: row.id,
     creatorId: row.creator_id,
@@ -1191,9 +1324,7 @@ function commitmentReminderFromRow(
     kind: (row.kind === "three_hour" ? "three_hour" : "start") as
       PushReminderKind,
     dueAt: row.due_at,
-    status: (row.status === "sent" || row.status === "cancelled"
-      ? row.status
-      : "pending") as CommitmentReminderStatus,
+    status,
     sentAt: row.sent_at,
     cancelledAt: row.cancelled_at,
     createdAt: row.created_at,
