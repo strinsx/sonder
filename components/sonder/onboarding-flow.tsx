@@ -19,6 +19,7 @@ import {
   completeOnboardingAction,
   proposeDirectionsAction,
   saveOnboardingAnswersAction,
+  saveOnboardingDraftAction,
   suggestWeeklyQuotaAction,
 } from "@/app/actions/onboarding";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -155,15 +156,32 @@ export function OnboardingFlow({
   const hasInitialDirections =
     initialDirections.length >= MIN_CONTENT_DIRECTIONS &&
     initialDirections.length <= MAX_CONTENT_DIRECTIONS;
-  const [step, setStep] = useState<Step>(
-    hasInitialDirections ? "quota" : "language",
-  );
+  const initialStep: Step = hasInitialDirections
+    ? "quota"
+    : (() => {
+        const textAnswers = [
+          initialAnswers.q1,
+          initialAnswers.q2,
+          initialAnswers.q3,
+          initialAnswers.q4,
+        ];
+        const firstEmpty = textAnswers.findIndex(
+          (value) => value.trim().length === 0,
+        );
+        if (firstEmpty === -1) return "q5";
+        if (firstEmpty === 0 && textAnswers.every((value) => !value.trim())) {
+          return "language";
+        }
+        return TEXT_STEPS[firstEmpty];
+      })();
+  const [step, setStep] = useState<Step>(initialStep);
   const [language, setLanguage] = useState<LanguagePreference>(initialLanguage);
   const [answers, setAnswers] = useState<OnboardingAnswers>(() => ({
     ...initialAnswers,
     platforms: [...initialAnswers.platforms],
   }));
   const [saving, setSaving] = useState(false);
+  const [draftSaving, setDraftSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftDirection[]>(() =>
     hasInitialDirections
@@ -377,6 +395,51 @@ export function OnboardingFlow({
     answers.platforms.length > 0 || answers.otherPlatform.trim().length > 0;
   const q5Complete = hasPlatform && answers.goal !== "";
 
+  async function persistDraft(): Promise<boolean> {
+    if (draftSaving) return false;
+    setDraftSaving(true);
+    setError(null);
+    try {
+      const result = await saveOnboardingDraftAction({
+        language,
+        answers,
+      });
+      if (!result.ok) {
+        setError(result.error);
+        return false;
+      }
+      setLanguage(result.data.language);
+      setAnswers({
+        ...result.data.answers,
+        platforms: [...result.data.answers.platforms],
+      });
+      return true;
+    } catch {
+      setError(
+        "We could not save your onboarding progress. Check your connection and try again.",
+      );
+      return false;
+    } finally {
+      setDraftSaving(false);
+    }
+  }
+
+  async function handleLanguageContinue() {
+    if (draftSaving) return;
+    const saved = await persistDraft();
+    if (!saved) return;
+    setError(null);
+    setStep(nextStep("language"));
+  }
+
+  async function handleTextContinue(currentStep: TextStep) {
+    if (draftSaving) return;
+    const saved = await persistDraft();
+    if (!saved) return;
+    setError(null);
+    setStep(nextStep(currentStep));
+  }
+
   async function handleSave() {
     if (!q5Complete || saving) return;
     setSaving(true);
@@ -526,15 +589,34 @@ export function OnboardingFlow({
               </div>
             </div>
 
+            {error ? (
+              <Alert
+                role="alert"
+                className="mt-5 border-destructive/25 bg-destructive/5"
+              >
+                <AlertDescription className="text-sm text-foreground">
+                  {error}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
             <div className="mt-7 flex items-center justify-between gap-3 border-t border-border pt-5">
               <p className="max-w-xs text-[11px] leading-snug text-muted-foreground">
                 You can change this later in Settings.
               </p>
               <Button
                 type="button"
-                onClick={() => setStep(nextStep(step))}
+                onClick={() => void handleLanguageContinue()}
+                disabled={draftSaving}
+                aria-busy={draftSaving}
                 className={PRIMARY_BUTTON}
               >
+                {draftSaving ? (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    className="size-4 animate-spin"
+                  />
+                ) : null}
                 Continue
                 <ArrowRight aria-hidden="true" className="size-4" />
               </Button>
@@ -546,15 +628,14 @@ export function OnboardingFlow({
           <TextQuestionStep
             step={step}
             value={answers[step]}
+            error={error}
+            saving={draftSaving}
             onChange={(value) => updateAnswer(step, value)}
             onBack={() => {
               setError(null);
               setStep(previousStep(step));
             }}
-            onContinue={() => {
-              setError(null);
-              setStep(nextStep(step));
-            }}
+            onContinue={() => void handleTextContinue(step)}
           />
         )}
 
@@ -1188,12 +1269,16 @@ export function OnboardingFlow({
 function TextQuestionStep({
   step,
   value,
+  error,
+  saving,
   onChange,
   onBack,
   onContinue,
 }: {
   step: TextStep;
   value: string;
+  error: string | null;
+  saving: boolean;
   onChange: (value: string) => void;
   onBack: () => void;
   onContinue: () => void;
@@ -1241,11 +1326,23 @@ function TextQuestionStep({
         {value.trim().length} characters
       </p>
 
+      {error ? (
+        <Alert
+          role="alert"
+          className="mt-4 border-destructive/25 bg-destructive/5"
+        >
+          <AlertDescription className="text-sm text-foreground">
+            {error}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-5">
         <Button
           type="button"
           variant="outline"
           onClick={onBack}
+          disabled={saving}
           className={SECONDARY_BUTTON}
         >
           <ArrowLeft aria-hidden="true" className="size-4" />
@@ -1254,9 +1351,16 @@ function TextQuestionStep({
         <Button
           type="button"
           onClick={onContinue}
-          disabled={!canContinue}
+          disabled={!canContinue || saving}
+          aria-busy={saving}
           className={PRIMARY_BUTTON}
         >
+          {saving ? (
+            <LoaderCircle
+              aria-hidden="true"
+              className="size-4 animate-spin"
+            />
+          ) : null}
           Continue
           <ArrowRight aria-hidden="true" className="size-4" />
         </Button>

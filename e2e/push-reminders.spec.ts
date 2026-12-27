@@ -12,10 +12,11 @@ test.afterEach(async ({ request }) => {
   expect(reset.ok()).toBe(true);
 });
 
-const PUSH_ENDPOINT = "https://push.example.test/e2e-device";
+const PUSH_ENDPOINT = "https://fcm.googleapis.com/fcm/send/e2e-device";
+const PUSH_ENDPOINT_TWO = "https://fcm.googleapis.com/fcm/send/e2e-device-two";
 const PUSH_KEYS = {
-  p256dh: "e2e-p256dh-key",
-  auth: "e2e-auth-secret",
+  p256dh: "BFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A",
+  auth: "UFFSU1RVVldYWVpbXF1eXw",
 };
 
 async function completeOnboarding(page: Page) {
@@ -117,10 +118,12 @@ async function installMockPushApis(
     permission?: NotificationPermission;
     grantedOnRequest?: boolean;
     unsupported?: boolean;
+    endpoint?: string;
   } = {},
 ) {
   const permission = options.permission ?? "default";
   const grantedOnRequest = options.grantedOnRequest ?? true;
+  const endpoint = options.endpoint ?? PUSH_ENDPOINT;
   await page.addInitScript(
     ({ endpoint, keys, initialPermission, grantOnRequest, unsupported }) => {
       const storageKey = "sonder:e2e-push-subscription";
@@ -253,7 +256,7 @@ async function installMockPushApis(
       });
     },
     {
-      endpoint: PUSH_ENDPOINT,
+      endpoint,
       keys: PUSH_KEYS,
       initialPermission: permission,
       grantOnRequest: grantedOnRequest,
@@ -375,6 +378,9 @@ test("enables push reminders, records start and three-hour reminders, and cancel
   await page.getByTestId("push-confirm-enable").click();
   await expect(section).toHaveAttribute("data-push-state", "enabled");
   await expect(section).toContainText("Push reminders are on for this device");
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders enabled on 1 device",
+  );
   await expect(
     page.locator("[data-sonner-toast]").filter({ hasText: "All changes saved" }),
   ).toBeVisible();
@@ -567,6 +573,9 @@ test("turning off push reminders removes the device subscription", async ({
   await page.getByTestId("push-confirm-disable").click();
   await expect(dialog).toBeHidden();
   await expect(section).toHaveAttribute("data-push-state", "disabled");
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders off",
+  );
   await expect(
     page
       .locator("[data-sonner-toast]")
@@ -578,6 +587,119 @@ test("turning off push reminders removes the device subscription", async ({
     subscriptions: unknown[];
   };
   expect(afterDisable.subscriptions).toEqual([]);
+});
+
+test("multi-device management removes only this device by default and confirms explicit remove-all", async ({
+  browser,
+  page,
+  request,
+}) => {
+  await installMockPushApis(page, {
+    permission: "default",
+    grantedOnRequest: true,
+  });
+  await completeOnboarding(page);
+  await page.goto("/settings");
+  const section = page.getByTestId("settings-push-reminders");
+  await page.getByTestId("push-enable").click();
+  await page.getByTestId("push-confirm-enable").click();
+  await expect(section).toHaveAttribute("data-push-state", "enabled");
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders enabled on 1 device",
+  );
+
+  const secondContext = await browser.newContext();
+  const secondPage = await secondContext.newPage();
+  try {
+    await installMockPushApis(secondPage, {
+      permission: "default",
+      grantedOnRequest: true,
+      endpoint: PUSH_ENDPOINT_TWO,
+    });
+    await secondPage.goto("/sign-in");
+    await secondPage
+      .getByRole("button", { name: "Continue with Google" })
+      .click();
+    await expect(secondPage).toHaveURL(/\/today$/);
+    await secondPage.goto("/settings");
+    const secondSection = secondPage.getByTestId("settings-push-reminders");
+    await secondPage.getByTestId("push-enable").click();
+    await secondPage.getByTestId("push-confirm-enable").click();
+    await expect(secondSection).toHaveAttribute("data-push-state", "enabled");
+    await expect(
+      secondPage.getByTestId("push-account-summary"),
+    ).toHaveText("Reminders enabled on 2 devices");
+
+    const both = (await (await request.get("/api/local/push")).json()) as {
+      subscriptions: Array<{ endpoint: string }>;
+    };
+    expect(both.subscriptions.map((item) => item.endpoint).sort()).toEqual([
+      PUSH_ENDPOINT,
+      PUSH_ENDPOINT_TWO,
+    ]);
+  } finally {
+    await secondContext.close();
+  }
+
+  // Refreshing the first browser shows the account-level device count while
+  // turning the switch off only removes the first browser's subscription.
+  await page.reload();
+  await expect(section).toHaveAttribute("data-push-state", "enabled");
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders enabled on 2 devices",
+  );
+  await expect(page.getByTestId("push-saved-count")).toContainText(
+    "2 saved devices",
+  );
+  await page.getByTestId("push-disable").click();
+  const disableDialog = page.getByRole("dialog");
+  await expect(disableDialog).toContainText(
+    "Turn off Push Reminders on this device?",
+  );
+  await expect(disableDialog).toContainText("Any other devices you enabled stay subscribed");
+  await page.getByTestId("push-confirm-disable").click();
+  await expect(disableDialog).toBeHidden();
+  await expect(section).toHaveAttribute("data-push-state", "disabled");
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders enabled on 1 device",
+  );
+  await expect(page.getByTestId("push-saved-count")).toContainText(
+    "1 saved device",
+  );
+
+  const afterDeviceDisable = (await (
+    await request.get("/api/local/push")
+  ).json()) as { subscriptions: Array<{ endpoint: string }> };
+  expect(afterDeviceDisable.subscriptions.map((item) => item.endpoint)).toEqual([
+    PUSH_ENDPOINT_TWO,
+  ]);
+
+  // Removing every remaining device is a separate, explicit account action.
+  const removeAll = page.getByTestId("push-remove-devices");
+  await expect(removeAll).toContainText("Remove all saved devices (1)");
+  await removeAll.click();
+  const removeAllDialog = page.getByRole("dialog");
+  await expect(
+    removeAllDialog.getByRole("heading", {
+      name: "Remove all saved devices?",
+    }),
+  ).toBeVisible();
+  await expect(removeAllDialog).toContainText(
+    "Sonder will stop sending reminders to all 1 saved device on this account",
+  );
+  await page.getByTestId("push-confirm-remove-all").click();
+  await expect(removeAllDialog).toBeHidden();
+  await expect(page.getByTestId("push-account-summary")).toHaveText(
+    "Reminders off",
+  );
+  await expect(page.getByTestId("push-saved-count")).toContainText(
+    "No saved devices",
+  );
+
+  const afterRemoveAll = (await (
+    await request.get("/api/local/push")
+  ).json()) as { subscriptions: unknown[] };
+  expect(afterRemoveAll.subscriptions).toEqual([]);
 });
 
 test("offline reminder changes are explained clearly without losing settings", async ({

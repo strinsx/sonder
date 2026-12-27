@@ -119,7 +119,7 @@ describe("Sonder chart wrappers and loading treatment", () => {
       },
       {
         route: "analytics",
-        aspects: ["weeklyQuotaOverview", "directionPublished"],
+        aspects: ["weeklyQuotaOverview", "pastWeeks", "directionPublished"],
       },
     ] as const;
 

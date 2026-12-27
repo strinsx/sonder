@@ -1092,22 +1092,21 @@ export type CreateContentProviderOptions = {
 };
 
 /**
- * Select the runtime ContentProvider. Local/e2e mode and missing Gemini
- * credentials use the deterministic provider; production uses Gemini.
+ * Select the runtime ContentProvider. Only explicit local/e2e mode uses the
+ * deterministic provider; production always uses Gemini and surfaces a clear
+ * configuration error when credentials are missing rather than silently
+ * changing generation semantics.
  */
 export function createContentProvider(
   options: CreateContentProviderOptions = {},
 ): ContentProvider {
   const localMode = options.localMode ?? false;
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (localMode || !apiKey) {
+  if (localMode) {
     return new DeterministicContentProvider({
-      delayMs:
-        options.deterministicDelayMs ?? (localMode ? 400 : 0),
+      delayMs: options.deterministicDelayMs ?? 400,
     });
   }
   return new GeminiContentProvider({
-    apiKey,
     model: process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
     embeddingModel:
       process.env.GEMINI_EMBEDDING_MODEL?.trim() ||

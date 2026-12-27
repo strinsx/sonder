@@ -280,7 +280,7 @@ export function buildDeckPrompt(input: GenerateDeckInput): string {
   return [
     "You are Sonder's content strategist. Generate one Creator's daily Deck of Content Ideas as structured JSON.",
     `Write every hook and angle in ${input.language}. Do not use another language.`,
-    `Return exactly ${input.targetCount} Content Ideas (at most ${MAX_DECK_CARDS}).`,
+    `Return up to ${input.targetCount} Content Ideas (at most ${MAX_DECK_CARDS}); prefer the full count when you can keep it balanced.`,
     "Each Content Idea must belong to one of the Creator's active Content Directions, and must be balanced across them:",
     distributionLines,
     "Return the cards interleaved round-robin by Content Direction: one idea from the first direction, one from the second, and so on, repeating until every direction reaches its count.",
@@ -304,7 +304,7 @@ export function buildDeckPrompt(input: GenerateDeckInput): string {
     historyLines,
     "",
     'Respond with JSON only in the shape {"cards":[{"directionName":"...","hook":"...","angle":"...","format":"Short video","platform":"Instagram"}]}.',
-    `cards must contain exactly ${input.targetCount} items. format must be one of: ${FORMATS.join(", ")}.`,
+    `cards must contain 1 to ${Math.min(input.targetCount, MAX_DECK_CARDS)} items. format must be one of: ${FORMATS.join(", ")}.`,
   ].join("\n");
 }
 

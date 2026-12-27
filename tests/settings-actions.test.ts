@@ -58,6 +58,11 @@ import {
   unsubscribePushAction,
 } from "@/app/actions/reminders";
 import {
+  completeOnboardingAction,
+  saveOnboardingAnswersAction,
+  saveOnboardingDraftAction,
+} from "@/app/actions/onboarding";
+import {
   updateLanguageAction,
   updateWeeklyQuotaAction,
 } from "@/app/actions/settings";
@@ -132,8 +137,8 @@ const REFRESHED_DIRECTIONS = [
   },
 ];
 
-const PUSH_ENDPOINT = "https://push.example.test/settings-actions-device";
-const PUSH_KEYS = { p256dh: "settings-p256dh", auth: "settings-auth" };
+const PUSH_ENDPOINT = "https://fcm.googleapis.com/fcm/send/settings-actions-device";
+const PUSH_KEYS = { p256dh: "BAsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUo", auth: "CgsMDQ4PEBESExQVFhcYGQ" };
 
 const originalEnv = {
   localMode: process.env.SONDER_LOCAL_MODE,
@@ -214,6 +219,97 @@ describe("Settings server actions at the server boundary", () => {
         code: "VALIDATION_ERROR",
       });
     }
+    expect(await service.getProfile(ALICE.id)).toEqual(before);
+  });
+
+  it("persists partial onboarding drafts without completing onboarding", async () => {
+    const { service } = createTestService();
+    await service.ensureProfile(ALICE);
+    state.service = service;
+
+    const first = await saveOnboardingDraftAction({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        platforms: ["Instagram"],
+      },
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data).toMatchObject({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        q2: "",
+        platforms: ["Instagram"],
+      },
+      onboardedAt: null,
+      onboardedLocalDay: null,
+      weeklyQuota: null,
+    });
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/onboarding");
+
+    // A later partial draft keeps earlier answers and never sets completion
+    // metadata.
+    const second = await saveOnboardingDraftAction({
+      answers: { q2: "Independent creators who want a calmer routine." },
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.data).toMatchObject({
+      language: "Spanish",
+      answers: {
+        q1: "I help solo creators publish consistently.",
+        q2: "Independent creators who want a calmer routine.",
+        platforms: ["Instagram"],
+      },
+      onboardedAt: null,
+      weeklyQuota: null,
+    });
+
+    const beforeInvalid = await service.getProfile(ALICE.id);
+    const invalidInputs: unknown[] = [
+      null,
+      [],
+      {},
+      { language: "Klingon" },
+      { answers: null },
+      { answers: { q1: 42 } },
+    ];
+    for (const invalid of invalidInputs) {
+      const result = await saveOnboardingDraftAction(invalid as never);
+      expect(result).toMatchObject({
+        ok: false,
+        code: "VALIDATION_ERROR",
+      });
+    }
+    expect(await service.getProfile(ALICE.id)).toEqual(beforeInvalid);
+  });
+
+  it("rejects onboarding completion and draft saves after onboarding is complete", async () => {
+    const { service } = createTestService();
+    await seedOnboarded(service);
+    state.service = service;
+    const before = await service.getProfile(ALICE.id);
+
+    const complete = await completeOnboardingAction({
+      quota: 6,
+      timezone: "UTC",
+    });
+    expect(complete).toMatchObject({ ok: false, code: "CONFLICT" });
+
+    const draft = await saveOnboardingAnswersAction({
+      language: "French",
+      answers: ANSWERS,
+    });
+    expect(draft).toMatchObject({ ok: false, code: "CONFLICT" });
+
+    const partialDraft = await saveOnboardingDraftAction({
+      language: "French",
+      answers: { q1: "A late edit that must not overwrite setup." },
+    });
+    expect(partialDraft).toMatchObject({ ok: false, code: "CONFLICT" });
+
     expect(await service.getProfile(ALICE.id)).toEqual(before);
   });
 
@@ -329,7 +425,7 @@ describe("Settings server actions at the server boundary", () => {
     expect(await repo.listPushSubscriptions(BOB.id)).toEqual([bobSubscription]);
 
     const invalid = await subscribePushAction({
-      endpoint: "http://push.example.test/insecure",
+      endpoint: "http://fcm.googleapis.com/fcm/send/insecure",
       keys: PUSH_KEYS,
     });
     expect(invalid).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });

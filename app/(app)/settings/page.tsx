@@ -32,8 +32,12 @@ export default async function SettingsPage() {
   });
   const currentWeek = analytics.currentWeek;
   const pushSubscriptions = await service.listPushSubscriptions(profile.id);
-  const remindersOn =
-    profile.remindersEnabled || pushSubscriptions.length > 0;
+  const remindersSummary =
+    pushSubscriptions.length === 0
+      ? "Reminders off"
+      : `Reminders enabled on ${pushSubscriptions.length} ${
+          pushSubscriptions.length === 1 ? "device" : "devices"
+        }`;
   const publicVapidKey = (
     process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim() ||
     process.env.VAPID_PUBLIC_KEY?.trim() ||
@@ -104,7 +108,7 @@ export default async function SettingsPage() {
         kicker="Reminders & app"
         title="Stay gentle, not naggy."
         description="Sonder sends two push reminders for an active Commitment: one when you lock a Content Idea, and one about three hours before midnight if it is still unresolved."
-        value={remindersOn ? "Reminders on" : "Reminders off"}
+        value={remindersSummary}
       >
         <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
           <SettingsPushReminders

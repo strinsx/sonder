@@ -456,6 +456,66 @@ describe("Resolve a Commitment as Published or Skipped", () => {
     expect(await repo.getDayOutcomeForLocalDay(ALICE.id, "2026-01-15")).toBeNull();
   });
 
+  it("serializes racing Publish and Skip requests so the winner is never rolled back", async () => {
+    const { repo, service, setNow } = createTestService(
+      new Date("2026-01-15T10:00:00.000Z"),
+    );
+    await seedOnboarding(service);
+    const { started, card, locked } = await startDeckAndLock(service);
+    const commitment = locked.commitment as Commitment;
+    setNow(new Date("2026-01-15T11:00:00.000Z"));
+
+    const originalOutcome = repo.getDayOutcomeForLocalDay.bind(repo);
+    let arrivals = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    repo.getDayOutcomeForLocalDay = async (...args) => {
+      const result = await originalOutcome(...args);
+      arrivals += 1;
+      if (arrivals === 2) {
+        release();
+      } else if (arrivals === 1) {
+        await barrier;
+      }
+      return result;
+    };
+
+    const results = await Promise.allSettled([
+      service.publishCommitment(ALICE.id, { commitmentId: commitment.id }),
+      service.skipDay(ALICE.id, {
+        timezone: "UTC",
+        commitmentId: commitment.id,
+      }),
+    ]);
+    repo.getDayOutcomeForLocalDay = originalOutcome;
+
+    const fulfilled = results.filter(
+      (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof service.publishCommitment>>> =>
+        result.status === "fulfilled",
+    );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(DayFinalizedError);
+
+    const finalCommitment = await repo.getCommitment(ALICE.id, commitment.id);
+    const finalOutcome = await repo.getDayOutcomeForLocalDay(
+      ALICE.id,
+      "2026-01-15",
+    );
+    expect(finalOutcome).not.toBeNull();
+    expect(finalCommitment?.status).toBe(finalOutcome!.outcome);
+    expect(finalOutcome!.commitmentId).toBe(commitment.id);
+    const finalCard = (
+      await repo.listIdeaCards(ALICE.id, started.deck!.id)
+    ).find((item) => item.id === card.id);
+    expect(finalCard?.state).toBe(finalOutcome!.outcome);
+  });
+
   it("leaves persisted state unchanged when a repository write fails during resolution", async () => {
     const { repo, service, setNow } = createTestService(
       new Date("2026-01-15T10:00:00.000Z"),
@@ -483,8 +543,8 @@ describe("Resolve a Commitment as Published or Skipped", () => {
     ).toBe("locked");
     repo.insertDayOutcome = originalInsert;
 
-    const originalUpdateCard = repo.updateIdeaCard.bind(repo);
-    repo.updateIdeaCard = async () => {
+    const originalUpdateCard = repo.updateIdeaCardConditional.bind(repo);
+    repo.updateIdeaCardConditional = async () => {
       throw new Error("Simulated card write failure");
     };
     await expect(
@@ -497,7 +557,7 @@ describe("Resolve a Commitment as Published or Skipped", () => {
       commitment,
     );
     expect(await repo.getDayOutcomeForLocalDay(ALICE.id, "2026-01-15")).toBeNull();
-    repo.updateIdeaCard = originalUpdateCard;
+    repo.updateIdeaCardConditional = originalUpdateCard;
   });
 
   it("leaves no Day Outcome behind when persisting a no-Commitment Skip fails", async () => {

@@ -1,5 +1,9 @@
 import { ConflictError, NotFoundError } from "./errors";
 import type {
+  CommitmentCondition,
+  CommitmentPatch,
+  CommitmentReminderPatch,
+  IdeaCardCondition,
   ListCommitmentRemindersOptions,
   ListCommitmentsOptions,
   ListContentDirectionsOptions,
@@ -11,6 +15,7 @@ import type {
 import type {
   Commitment,
   CommitmentReminder,
+  CommitmentReminderStatus,
   ContentDirection,
   CreatorProfile,
   DayOutcome,
@@ -232,6 +237,43 @@ export class MemoryRepository implements SonderRepository {
     return clone(card);
   }
 
+  async updateIdeaCardConditional(
+    card: IdeaCard,
+    expected: IdeaCardCondition,
+  ): Promise<IdeaCard | null> {
+    const existing = this.ideaCards.get(card.id);
+    if (!existing || existing.creatorId !== card.creatorId) {
+      return null;
+    }
+    if (
+      expected.state !== undefined &&
+      existing.state !== expected.state
+    ) {
+      return null;
+    }
+    if (
+      expected.updatedAt !== undefined &&
+      existing.updatedAt !== expected.updatedAt
+    ) {
+      return null;
+    }
+    for (const other of this.ideaCards.values()) {
+      if (
+        other.id !== card.id &&
+        other.deckId === card.deckId &&
+        other.position === card.position
+      ) {
+        throw new ConflictError(
+          "Content Ideas must have unique positions within a Deck.",
+        );
+      }
+    }
+    // Mutate synchronously before returning so concurrent callers cannot both
+    // pass the condition.
+    this.ideaCards.set(card.id, clone(card));
+    return clone(card);
+  }
+
   async deleteIdeaCard(creatorId: string, cardId: string): Promise<void> {
     const existing = this.ideaCards.get(cardId);
     if (!existing || existing.creatorId !== creatorId) {
@@ -260,6 +302,13 @@ export class MemoryRepository implements SonderRepository {
       throw new NotFoundError("Deck not found.");
     }
     this.validateDeckWithCards(deck, cards, previousDeckId);
+    for (const commitment of this.commitments.values()) {
+      if (commitment.deckId === previousDeckId) {
+        throw new ConflictError(
+          "A Deck with a Commitment cannot be replaced.",
+        );
+      }
+    }
 
     // Validate everything before mutating so the in-memory write is atomic.
     this.decks.delete(previousDeckId);
@@ -378,6 +427,14 @@ export class MemoryRepository implements SonderRepository {
         );
       }
     }
+    for (const outcome of this.dayOutcomes.values()) {
+      if (
+        outcome.creatorId === commitment.creatorId &&
+        outcome.localDay === commitment.localDay
+      ) {
+        throw new ConflictError("This Local Day is already resolved.");
+      }
+    }
     this.commitments.set(commitment.id, clone(commitment));
     return clone(commitment);
   }
@@ -400,6 +457,62 @@ export class MemoryRepository implements SonderRepository {
     }
     this.commitments.set(commitment.id, clone(commitment));
     return clone(commitment);
+  }
+
+  async updateCommitmentConditional(
+    creatorId: string,
+    commitmentId: string,
+    condition: CommitmentCondition,
+    patch: CommitmentPatch,
+  ): Promise<Commitment | null> {
+    const existing = this.commitments.get(commitmentId);
+    if (!existing || existing.creatorId !== creatorId) {
+      return null;
+    }
+    if (condition.status !== undefined && existing.status !== condition.status) {
+      return null;
+    }
+    if (
+      condition.ideaCardId !== undefined &&
+      existing.ideaCardId !== condition.ideaCardId
+    ) {
+      return null;
+    }
+    if (
+      condition.resolvedAt !== undefined &&
+      existing.resolvedAt !== condition.resolvedAt
+    ) {
+      return null;
+    }
+    if (
+      condition.threeHourReminderSentAtIsNull === true &&
+      existing.threeHourReminderSentAt !== null
+    ) {
+      return null;
+    }
+    if (
+      patch.updatedAt === undefined &&
+      Object.keys(patch).length === 0
+    ) {
+      return clone(existing);
+    }
+    const updated: Commitment = { ...existing, ...patch };
+    if (updated.localDay !== existing.localDay) {
+      for (const other of this.commitments.values()) {
+        if (
+          other.id !== updated.id &&
+          other.creatorId === updated.creatorId &&
+          other.localDay === updated.localDay
+        ) {
+          throw new ConflictError(
+            "A Commitment already exists for this Creator and Local Day.",
+          );
+        }
+      }
+    }
+    // Mutate synchronously before returning so a raced transition cannot win.
+    this.commitments.set(commitmentId, clone(updated));
+    return clone(updated);
   }
 
   async getDayOutcomeForLocalDay(
@@ -447,6 +560,18 @@ export class MemoryRepository implements SonderRepository {
       ) {
         throw new ConflictError(
           "A Day Outcome already exists for this Creator and Local Day.",
+        );
+      }
+    }
+    for (const commitment of this.commitments.values()) {
+      if (
+        commitment.creatorId === outcome.creatorId &&
+        commitment.localDay === outcome.localDay &&
+        (commitment.id !== outcome.commitmentId ||
+          commitment.status === "active")
+      ) {
+        throw new ConflictError(
+          "This Local Day has an open Commitment or conflicting Commitment.",
         );
       }
     }
@@ -651,6 +776,25 @@ export class MemoryRepository implements SonderRepository {
     }
     this.commitmentReminders.set(reminder.id, clone(reminder));
     return clone(reminder);
+  }
+
+  async updateCommitmentReminderConditional(
+    creatorId: string,
+    reminderId: string,
+    expectedStatuses: CommitmentReminderStatus[],
+    patch: CommitmentReminderPatch,
+  ): Promise<CommitmentReminder | null> {
+    const existing = this.commitmentReminders.get(reminderId);
+    if (!existing || existing.creatorId !== creatorId) {
+      return null;
+    }
+    if (!expectedStatuses.includes(existing.status)) {
+      return null;
+    }
+    const updated: CommitmentReminder = { ...existing, ...patch };
+    // Mutate synchronously before returning so the claim is atomic.
+    this.commitmentReminders.set(reminderId, clone(updated));
+    return clone(updated);
   }
 
   clear(): void {

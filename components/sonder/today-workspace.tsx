@@ -94,7 +94,7 @@ function LoadingDeck() {
     >
       <div className="flex items-center gap-2.5 rounded-2xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
         <Spinner aria-hidden="true" className="size-4 text-primary" />
-        <span>Generating today&apos;s Deck — shaping 20 Content Ideas.</span>
+        <span>Generating today&apos;s Deck — shaping up to 20 Content Ideas.</span>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         {Array.from({ length: 6 }, (_, index) => (
@@ -145,7 +145,7 @@ function EmptyDeck({
             Start today&apos;s Deck when you&apos;re ready.
           </h2>
           <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-            Sonder will generate 20 Content Ideas spread across your{" "}
+            Sonder will generate up to 20 Content Ideas spread across your{" "}
             {directionCount} active Content Directions and your selected
             platforms. Today&apos;s Deck stays ready until local midnight.
           </p>
@@ -640,6 +640,12 @@ function DeckBrowser({
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        target?.closest('[role="dialog"]') ||
+        document.querySelector('[role="dialog"][data-state="open"]')
       ) {
         return;
       }

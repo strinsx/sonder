@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   GenerationError,
@@ -236,6 +236,57 @@ describe("Content Direction proposals and approval", () => {
       expect(direction.retiredAt).toBe(NOW.toISOString());
     }
     expect(await service.getActiveDirections(ALICE.id)).toEqual(second);
+  });
+
+  it("rolls back inserted and retired directions when approval fails mid-write", async () => {
+    const { service, repo } = createTestService();
+    await seedOnboardingAnswers(service);
+    const first = await service.approveDirections(ALICE.id, PROPOSED);
+
+    const originalInsert = MemoryRepository.prototype.insertContentDirection;
+    let insertCalls = 0;
+    const insertSpy = vi
+      .spyOn(repo, "insertContentDirection")
+      .mockImplementation(async (direction) => {
+        insertCalls += 1;
+        if (insertCalls === 2) {
+          throw new Error("simulated partial insert failure");
+        }
+        return originalInsert.call(repo, direction);
+      });
+    await expect(
+      service.approveDirections(ALICE.id, PROPOSED.slice(0, 3)),
+    ).rejects.toThrow("simulated partial insert failure");
+    insertSpy.mockRestore();
+    expect(await service.getActiveDirections(ALICE.id)).toEqual(first);
+    expect(
+      await repo.listContentDirections(ALICE.id, { status: "retired" }),
+    ).toEqual([]);
+
+    const originalRetire = MemoryRepository.prototype.retireContentDirection;
+    let retireCalls = 0;
+    const retireSpy = vi
+      .spyOn(repo, "retireContentDirection")
+      .mockImplementation(async (creatorId, directionId, retiredAt) => {
+        retireCalls += 1;
+        if (retireCalls === 2) {
+          throw new Error("simulated retire failure");
+        }
+        return originalRetire.call(
+          repo,
+          creatorId,
+          directionId,
+          retiredAt,
+        );
+      });
+    await expect(
+      service.approveDirections(ALICE.id, PROPOSED.slice(0, 3)),
+    ).rejects.toThrow("simulated retire failure");
+    retireSpy.mockRestore();
+    expect(await service.getActiveDirections(ALICE.id)).toEqual(first);
+    expect(
+      await repo.listContentDirections(ALICE.id, { status: "retired" }),
+    ).toEqual([]);
   });
 
   it("isolates Content Directions per Creator", async () => {

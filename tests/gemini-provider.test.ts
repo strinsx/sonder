@@ -753,11 +753,30 @@ describe("DeterministicContentProvider and runtime provider selection", () => {
     expect(formatsForPlatform(first.platform!)).toContain(first.format);
   });
 
-  it("uses deterministic generation in local mode or when no Gemini key is configured", () => {
+  it("uses deterministic generation only in local mode and never silently falls back in production", async () => {
     delete process.env.GEMINI_API_KEY;
-    expect(
-      createContentProvider({ localMode: false, deterministicDelayMs: 0 }),
-    ).toBeInstanceOf(DeterministicContentProvider);
+    const production = createContentProvider({
+      localMode: false,
+      deterministicDelayMs: 0,
+    });
+    expect(production).toBeInstanceOf(GeminiContentProvider);
+    await expect(production.generateDeck({
+      answers: {
+        q1: "I write",
+        q2: "Founders",
+        q3: "Clarity",
+        q4: "Experience",
+        platforms: ["Instagram"],
+        otherPlatform: "",
+        goal: "audience",
+        notes: "",
+      },
+      language: "English",
+      directions: [{ id: "d1", name: "Practical Playbooks", description: "Steps." }],
+      platforms: ["Instagram"],
+      goal: "audience",
+      targetCount: 1,
+    })).rejects.toBeInstanceOf(GenerationError);
     expect(
       createContentProvider({ localMode: true, deterministicDelayMs: 0 }),
     ).toBeInstanceOf(DeterministicContentProvider);

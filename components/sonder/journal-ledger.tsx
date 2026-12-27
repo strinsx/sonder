@@ -404,8 +404,11 @@ function RejectionEventCard({
         <CompactSnapshot
           label="Rejected"
           idea={rejection.rejectedIdeaSnapshot}
-          directionName={rejection.rejectedIdeaSnapshot.directionName}
-          directionId={rejection.replacementDirection.id}
+          directionName={
+            rejection.rejectedIdeaSnapshot.directionName ||
+            rejection.rejectedDirection.name
+          }
+          directionId={rejection.rejectedDirection.id}
           testIdPrefix="journal-rejected"
         />
         <span

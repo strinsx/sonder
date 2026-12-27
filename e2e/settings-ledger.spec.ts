@@ -234,8 +234,8 @@ async function installMockPushApis(
       });
     },
     {
-      endpoint: "https://push.example.test/settings-ledger-device",
-      keys: { p256dh: "ledger-p256dh", auth: "ledger-auth" },
+      endpoint: "https://fcm.googleapis.com/fcm/send/settings-ledger-device",
+      keys: { p256dh: "BFhZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpc", auth: "V1hZWltcXV5fYGFiY2RlZg" },
       initialPermission: permission,
       isUnsupported: unsupported,
     },
@@ -634,6 +634,23 @@ test("confirms reminders and install flows and protects logout with a destructiv
   await expect(page.getByTestId("settings-account")).toContainText(
     "creator@sonder.local",
   );
+
+  // The account menu shares the same destructive logout confirmation.
+  await page
+    .getByRole("button", { name: "Account menu for Local Creator" })
+    .click();
+  await page.getByRole("menuitem", { name: "Log out" }).click();
+  dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("heading", { name: "Log out of Sonder?" }),
+  ).toBeVisible();
+  await expect(dialog.getByTestId("settings-logout-confirm")).toHaveAttribute(
+    "data-variant",
+    "destructive",
+  );
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/settings$/);
 
   await page.getByTestId("settings-logout").click();
   dialog = page.getByRole("dialog");

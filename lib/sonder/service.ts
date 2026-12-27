@@ -28,7 +28,10 @@ import {
   type WeeklyQuotaSuggestionInput,
 } from "./providers";
 import type { PushProvider, PushSendResult } from "./push";
-import type { SonderRepository } from "./repository";
+import type {
+  CommitmentReminderPatch,
+  SonderRepository,
+} from "./repository";
 import {
   addLocalDays,
   isoWeekRange,
@@ -254,6 +257,7 @@ export type JournalRejection = {
   rejectedCardId: string;
   replacementCardId: string;
   rejectedIdeaSnapshot: IdeaSnapshot;
+  rejectedDirection: DirectionSnapshot;
   replacementIdeaSnapshot: IdeaSnapshot;
   replacementDirection: DirectionSnapshot;
   createdAt: string;
@@ -1150,28 +1154,75 @@ export function createSonderService(deps: SonderServiceDeps) {
     updatedCard: IdeaCard;
     outcome: DayOutcome;
   }): Promise<void> {
-    let commitmentUpdated = false;
+    const { commitment, updatedCommitment, card, updatedCard, outcome } = params;
+    // Claim the active Commitment and its exact card first. A concurrent
+    // Publish, Skip, Reject, or finalization that already transitioned the
+    // Commitment causes this condition to fail instead of overwriting it.
+    const claimed = await repo.updateCommitmentConditional(
+      commitment.creatorId,
+      commitment.id,
+      { status: "active", ideaCardId: card.id },
+      {
+        status: updatedCommitment.status,
+        resolvedAt: updatedCommitment.resolvedAt,
+        publishNoteOrLink: updatedCommitment.publishNoteOrLink,
+        updatedAt: updatedCommitment.updatedAt,
+      },
+    );
+    if (!claimed) {
+      const current = await repo.getCommitment(commitment.creatorId, commitment.id);
+      if (!current || current.status !== "active") {
+        throw new DayFinalizedError(
+          "This Local Day is already resolved and cannot be changed.",
+        );
+      }
+      throw new ConflictError(
+        "This Commitment changed while it was being updated. Refresh and try again.",
+      );
+    }
+
     let cardUpdated = false;
     try {
-      await repo.updateCommitment(params.updatedCommitment);
-      commitmentUpdated = true;
-      await repo.updateIdeaCard(params.updatedCard);
+      const updatedCardClaim = await repo.updateIdeaCardConditional(
+        updatedCard,
+        { state: card.state, updatedAt: card.updatedAt },
+      );
+      if (!updatedCardClaim) {
+        throw new ConflictError(
+          "This Content Idea changed while the Local Day was being resolved. Refresh and try again.",
+        );
+      }
       cardUpdated = true;
-      await repo.insertDayOutcome(params.outcome);
+      await repo.insertDayOutcome(outcome);
     } catch (error) {
       if (cardUpdated) {
         try {
-          await repo.updateIdeaCard(params.card);
+          await repo.updateIdeaCardConditional(card, {
+            state: updatedCard.state,
+            updatedAt: updatedCard.updatedAt,
+          });
         } catch {
           // Best-effort rollback; the original error is authoritative.
         }
       }
-      if (commitmentUpdated) {
-        try {
-          await repo.updateCommitment(params.commitment);
-        } catch {
-          // Best-effort rollback; the original error is authoritative.
-        }
+      try {
+        await repo.updateCommitmentConditional(
+          commitment.creatorId,
+          commitment.id,
+          {
+            status: updatedCommitment.status,
+            resolvedAt: updatedCommitment.resolvedAt,
+            ideaCardId: card.id,
+          },
+          {
+            status: commitment.status,
+            resolvedAt: commitment.resolvedAt,
+            publishNoteOrLink: commitment.publishNoteOrLink,
+            updatedAt: commitment.updatedAt,
+          },
+        );
+      } catch {
+        // Best-effort rollback; the original error is authoritative.
       }
       throw error;
     }
@@ -1206,7 +1257,7 @@ export function createSonderService(deps: SonderServiceDeps) {
   }
 
   type ReminderDispatchOutcome = {
-    status: "sent" | "cancelled" | "pending" | "skipped";
+    status: "sent" | "cancelled" | "pending" | "failed" | "skipped";
     delivered: number;
     pruned: number;
   };
@@ -1246,17 +1297,19 @@ export function createSonderService(deps: SonderServiceDeps) {
       existing.map((reminder) => [reminder.kind, reminder]),
     );
     const deadlineMs = Date.parse(commitment.deadlineAt);
+    const lockedAtMs = Date.parse(commitment.lockedAt);
     const specs: Array<{ kind: PushReminderKind; dueAt: string }> = [
       { kind: "start", dueAt: commitment.lockedAt },
-      {
-        kind: "three_hour",
-        dueAt: Number.isFinite(deadlineMs)
-          ? new Date(
-              deadlineMs - THREE_HOUR_REMINDER_LEAD_MS,
-            ).toISOString()
-          : commitment.deadlineAt,
-      },
     ];
+    if (Number.isFinite(deadlineMs) && Number.isFinite(lockedAtMs)) {
+      const threeHourDueMs = deadlineMs - THREE_HOUR_REMINDER_LEAD_MS;
+      if (threeHourDueMs > lockedAtMs) {
+        specs.push({
+          kind: "three_hour",
+          dueAt: new Date(threeHourDueMs).toISOString(),
+        });
+      }
+    }
     const reminders: CommitmentReminder[] = [];
     for (const spec of specs) {
       const existingReminder = byKind.get(spec.kind);
@@ -1311,14 +1364,18 @@ export function createSonderService(deps: SonderServiceDeps) {
     const notifiedKinds = new Set<PushReminderKind>();
     for (const reminder of reminders) {
       if (reminder.status === "cancelled") continue;
-      if (reminder.status === "pending") {
-        await repo.updateCommitmentReminder({
-          ...reminder,
-          status: "cancelled",
-          cancelledAt,
-          updatedAt: cancelledAt,
-        });
-        cancelled += 1;
+      if (reminder.status === "pending" || reminder.status === "processing") {
+        const updated = await repo.updateCommitmentReminderConditional(
+          creatorId,
+          reminder.id,
+          ["pending", "processing"],
+          {
+            status: "cancelled",
+            cancelledAt,
+            updatedAt: cancelledAt,
+          },
+        );
+        if (updated) cancelled += 1;
       }
       if (!notifiedKinds.has(reminder.kind)) {
         notifiedKinds.add(reminder.kind);
@@ -1356,11 +1413,12 @@ export function createSonderService(deps: SonderServiceDeps) {
   ): Promise<void> {
     if (commitment.threeHourReminderSentAt) return;
     try {
-      await repo.updateCommitment({
-        ...commitment,
-        threeHourReminderSentAt: sentAt,
-        updatedAt: sentAt,
-      });
+      await repo.updateCommitmentConditional(
+        commitment.creatorId,
+        commitment.id,
+        { status: "active", threeHourReminderSentAtIsNull: true },
+        { threeHourReminderSentAt: sentAt, updatedAt: sentAt },
+      );
     } catch (error) {
       console.error("Failed to record three-hour reminder delivery", error);
     }
@@ -1382,26 +1440,52 @@ export function createSonderService(deps: SonderServiceDeps) {
     const dueMs = Date.parse(reminder.dueAt);
     if (!Number.isFinite(dueMs) || dueMs > now.getTime()) return outcome;
 
-    const deadlineMs = Date.parse(commitment.deadlineAt);
+    // Atomically claim the reminder so concurrent cron workers cannot both
+    // deliver it. All final writes below require this worker's `processing`
+    // ownership.
+    const claimed = await repo.updateCommitmentReminderConditional(
+      profile.id,
+      reminder.id,
+      ["pending"],
+      { status: "processing", updatedAt: nowIso },
+    );
+    if (!claimed) return outcome;
+
+    const transition = async (
+      patch: CommitmentReminderPatch,
+    ): Promise<boolean> => {
+      const updated = await repo.updateCommitmentReminderConditional(
+        profile.id,
+        reminder.id,
+        ["processing"],
+        patch,
+      );
+      return Boolean(updated);
+    };
+
     const cancel = async () => {
-      await repo.updateCommitmentReminder({
-        ...reminder,
+      const cancelled = await transition({
         status: "cancelled",
         cancelledAt: nowIso,
         updatedAt: nowIso,
       });
-      await recordReminderCancellation(
-        profile.id,
-        commitment.id,
-        reminder.kind,
-        nowIso,
-      );
+      if (cancelled) {
+        await recordReminderCancellation(
+          profile.id,
+          commitment.id,
+          reminder.kind,
+          nowIso,
+        );
+      }
       outcome.status = "cancelled";
       return outcome;
     };
 
+    const current = await repo.getCommitment(profile.id, commitment.id);
+    const deadlineMs = Date.parse(current?.deadlineAt ?? "");
     if (
-      commitment.status !== "active" ||
+      !current ||
+      current.status !== "active" ||
       !Number.isFinite(deadlineMs) ||
       now.getTime() >= deadlineMs
     ) {
@@ -1409,40 +1493,44 @@ export function createSonderService(deps: SonderServiceDeps) {
     }
     const dayOutcome = await repo.getDayOutcomeForLocalDay(
       profile.id,
-      commitment.localDay,
+      current.localDay,
     );
     if (dayOutcome) {
       return cancel();
     }
-    if (reminder.kind === "three_hour" && commitment.threeHourReminderSentAt) {
-      await repo.updateCommitmentReminder({
-        ...reminder,
+    if (
+      reminder.kind === "three_hour" &&
+      current.threeHourReminderSentAt
+    ) {
+      const applied = await transition({
         status: "sent",
-        sentAt: commitment.threeHourReminderSentAt,
+        sentAt: current.threeHourReminderSentAt,
         updatedAt: nowIso,
       });
-      outcome.status = "sent";
+      outcome.status = applied ? "sent" : "skipped";
       return outcome;
     }
 
     const subscriptions = await repo.listPushSubscriptions(profile.id);
     if (subscriptions.length === 0) {
-      await repo.updateCommitmentReminder({
-        ...reminder,
+      const applied = await transition({
         status: "sent",
         sentAt: nowIso,
         updatedAt: nowIso,
       });
-      if (reminder.kind === "three_hour") {
-        await markCommitmentThreeHourReminderSent(commitment, nowIso);
+      if (applied) {
+        if (reminder.kind === "three_hour") {
+          await markCommitmentThreeHourReminderSent(current, nowIso);
+        }
+        outcome.status = "sent";
       }
-      outcome.status = "sent";
       return outcome;
     }
 
-    const payload = buildReminderPayload(reminder.kind, commitment);
+    const payload = buildReminderPayload(reminder.kind, current);
     let delivered = 0;
     let transientFailed = 0;
+    let permanentFailed = 0;
     let pruned = 0;
     for (const subscription of subscriptions) {
       let result: PushSendResult | void;
@@ -1467,25 +1555,58 @@ export function createSonderService(deps: SonderServiceDeps) {
         }
         continue;
       }
-      transientFailed += 1;
+      if (result.transient === false) {
+        permanentFailed += 1;
+      } else {
+        transientFailed += 1;
+      }
     }
     outcome.delivered = delivered;
     outcome.pruned = pruned;
 
-    if (delivered > 0 || transientFailed === 0) {
-      await repo.updateCommitmentReminder({
-        ...reminder,
+    if (delivered > 0) {
+      const applied = await transition({
         status: "sent",
         sentAt: nowIso,
         updatedAt: nowIso,
       });
-      if (reminder.kind === "three_hour") {
-        await markCommitmentThreeHourReminderSent(commitment, nowIso);
+      if (applied) {
+        if (reminder.kind === "three_hour") {
+          await markCommitmentThreeHourReminderSent(current, nowIso);
+        }
+        outcome.status = "sent";
       }
-      outcome.status = "sent";
       return outcome;
     }
-    outcome.status = "pending";
+    if (transientFailed > 0) {
+      const applied = await transition({
+        status: "pending",
+        updatedAt: nowIso,
+      });
+      if (applied) outcome.status = "pending";
+      return outcome;
+    }
+    if (permanentFailed > 0) {
+      const applied = await transition({
+        status: "failed",
+        updatedAt: nowIso,
+      });
+      if (applied) outcome.status = "failed";
+      return outcome;
+    }
+    // All subscriptions were expired and pruned; there is nothing left to
+    // retry, so the reminder is complete.
+    const applied = await transition({
+      status: "sent",
+      sentAt: nowIso,
+      updatedAt: nowIso,
+    });
+    if (applied) {
+      if (reminder.kind === "three_hour") {
+        await markCommitmentThreeHourReminderSent(current, nowIso);
+      }
+      outcome.status = "sent";
+    }
     return outcome;
   }
 
@@ -1522,19 +1643,25 @@ export function createSonderService(deps: SonderServiceDeps) {
             reminder.commitmentId,
           );
           if (!commitment) {
-            await repo.updateCommitmentReminder({
-              ...reminder,
-              status: "cancelled",
-              cancelledAt: nowIso,
-              updatedAt: nowIso,
-            });
-            result.remindersCancelled += 1;
-            await recordReminderCancellation(
+            const cancelled = await repo.updateCommitmentReminderConditional(
               profile.id,
-              reminder.commitmentId,
-              reminder.kind,
-              nowIso,
+              reminder.id,
+              ["pending"],
+              {
+                status: "cancelled",
+                cancelledAt: nowIso,
+                updatedAt: nowIso,
+              },
             );
+            if (cancelled) {
+              result.remindersCancelled += 1;
+              await recordReminderCancellation(
+                profile.id,
+                reminder.commitmentId,
+                reminder.kind,
+                nowIso,
+              );
+            }
             continue;
           }
           const dispatch = await dispatchReminder(
@@ -1548,7 +1675,10 @@ export function createSonderService(deps: SonderServiceDeps) {
           if (dispatch.status === "sent") result.remindersSent += 1;
           else if (dispatch.status === "cancelled") {
             result.remindersCancelled += 1;
-          } else if (dispatch.status === "pending") {
+          } else if (
+            dispatch.status === "pending" ||
+            dispatch.status === "failed"
+          ) {
             result.remindersFailed += 1;
           }
         } catch (error) {
@@ -1691,6 +1821,11 @@ export function createSonderService(deps: SonderServiceDeps) {
     input: { quota: unknown; timezone: unknown },
   ): Promise<CreatorProfile> {
     const profile = await requireProfile(creatorId);
+    if (profile.onboardedAt) {
+      throw new ConflictError(
+        "Onboarding is already complete. Your original setup and history have been kept.",
+      );
+    }
     const quota = validateWeeklyQuota(input?.quota);
     const timezone = validateTimezone(input?.timezone);
     assertOnboardingAnswersComplete(profile.answers);
@@ -1847,23 +1982,43 @@ export function createSonderService(deps: SonderServiceDeps) {
       status: "active",
     });
     const now = nowIso();
+    const proposed: ContentDirection[] = validated.map((draft) => ({
+      id: ids(),
+      creatorId,
+      name: draft.name,
+      description: draft.description,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+      retiredAt: null,
+    }));
 
-    for (const draft of validated) {
-      const direction: ContentDirection = {
-        id: ids(),
-        creatorId,
-        name: draft.name,
-        description: draft.description,
-        status: "active",
-        createdAt: now,
-        updatedAt: now,
-        retiredAt: null,
-      };
-      await repo.insertContentDirection(direction);
-    }
-
-    for (const direction of previouslyActive) {
-      await repo.retireContentDirection(creatorId, direction.id, now);
+    const inserted: ContentDirection[] = [];
+    const retiredOriginals: ContentDirection[] = [];
+    try {
+      for (const direction of proposed) {
+        inserted.push(await repo.insertContentDirection(direction));
+      }
+      for (const direction of previouslyActive) {
+        await repo.retireContentDirection(creatorId, direction.id, now);
+        retiredOriginals.push(direction);
+      }
+    } catch (error) {
+      for (const original of [...retiredOriginals].reverse()) {
+        try {
+          await repo.updateContentDirection(original);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      for (const direction of [...inserted].reverse()) {
+        try {
+          await repo.deleteContentDirection(creatorId, direction.id);
+        } catch {
+          // Best-effort rollback; the original error is authoritative.
+        }
+      }
+      throw error;
     }
 
     return repo.listContentDirections(creatorId, { status: "active" });
@@ -2253,9 +2408,15 @@ export function createSonderService(deps: SonderServiceDeps) {
     selected: string[],
     targetCount: number,
   ): NormalizedDeckCard[] {
-    if (!Array.isArray(raw) || raw.length < targetCount) {
+    if (!Array.isArray(raw) || raw.length === 0) {
       throw new TransientGenerationError(
-        "The model returned an incomplete Deck.",
+        "The model returned an empty Deck.",
+      );
+    }
+    const effectiveCount = Math.min(raw.length, targetCount);
+    if (effectiveCount < 1) {
+      throw new TransientGenerationError(
+        "The model returned an empty Deck.",
       );
     }
 
@@ -2267,7 +2428,7 @@ export function createSonderService(deps: SonderServiceDeps) {
       providerPlatform: string;
     }> = [];
 
-    for (const item of raw.slice(0, targetCount)) {
+    for (const item of raw.slice(0, effectiveCount)) {
       if (item === null || typeof item !== "object" || Array.isArray(item)) {
         throw new TransientGenerationError(
           "The model returned a malformed Content Idea.",
@@ -2301,7 +2462,7 @@ export function createSonderService(deps: SonderServiceDeps) {
     // Balance across active Content Directions and interleave round-robin.
     const directionQuotas = targetDirectionCounts(
       directions.length,
-      targetCount,
+      effectiveCount,
     );
     const buckets: typeof parsed[] = directions.map(() => []);
     const overflow: typeof parsed = [];
@@ -2339,7 +2500,10 @@ export function createSonderService(deps: SonderServiceDeps) {
     // Spread cards across the selected platforms, honoring the model's
     // best-fit platform when it is selected and still has capacity.
     const platforms = selected.length > 0 ? selected : ["Other"];
-    const platformQuotas = targetDirectionCounts(platforms.length, targetCount);
+    const platformQuotas = targetDirectionCounts(
+      platforms.length,
+      effectiveCount,
+    );
     const remainingPlatformCapacity = [...platformQuotas];
     const formatUsage = new Map<string, number>();
 
@@ -2697,6 +2861,39 @@ export function createSonderService(deps: SonderServiceDeps) {
       });
     }
 
+    if (cached) {
+      const activeCommitments = await repo.listCommitments(creatorId, {
+        status: "active",
+      });
+      const activeCommitment = activeCommitments.find(
+        (commitment) =>
+          commitment.deckId === cached.id &&
+          Date.parse(commitment.deadlineAt) > now.getTime(),
+      );
+      if (activeCommitment) {
+        // Never replace a Deck that still owns an active Commitment with a
+        // future absolute Deadline; preserve the Commitment and its card.
+        const cachedCards = sortCardsByPosition(
+          await repo.listIdeaCards(creatorId, cached.id),
+        );
+        const dayOutcome = await repo.getDayOutcomeForLocalDay(
+          creatorId,
+          localDay,
+        );
+        return composeTodayState({
+          profile,
+          timezone,
+          directions,
+          now,
+          localDay,
+          deck: cached,
+          cards: cachedCards,
+          commitment: activeCommitment,
+          dayOutcome,
+        });
+      }
+    }
+
     const history = await loadHistoricalContext(creatorId);
     const input: GenerateDeckInput = {
       answers: profile.answers,
@@ -2910,12 +3107,6 @@ export function createSonderService(deps: SonderServiceDeps) {
         : validateTimezone(input.timezone);
     const now = clock();
     const localDay = localDayString(now, timezone);
-    const storedTimezone = profile.timezone ?? timezone;
-    if (localDay < localDayString(now, storedTimezone)) {
-      throw new ConflictError(
-        "This Deck has expired. Start today's Deck to Lock a Content Idea.",
-      );
-    }
 
     const deck = await repo.getDeck(creatorId, deckId);
     if (!deck) {
@@ -3276,6 +3467,20 @@ export function createSonderService(deps: SonderServiceDeps) {
       isFreshReplacement = true;
     }
 
+    // Generation can be slow. Re-check that this Commitment is still active
+    // and still points at the same Content Idea before mutating anything.
+    const latestCommitment = await repo.getCommitment(creatorId, commitmentId);
+    if (!latestCommitment || latestCommitment.status !== "active") {
+      throw new DayFinalizedError(
+        "This Commitment is already resolved and cannot be changed.",
+      );
+    }
+    if (latestCommitment.ideaCardId !== commitment.ideaCardId) {
+      throw new ConflictError(
+        "This Commitment changed while rejecting a Content Idea. Refresh and try again.",
+      );
+    }
+
     const rejectedCard: IdeaCard = {
       ...currentCardWithEmbedding,
       state: "rejected",
@@ -3306,42 +3511,106 @@ export function createSonderService(deps: SonderServiceDeps) {
         await repo.insertIdeaCard(replacementCard);
         freshInserted = true;
       }
-      await repo.updateIdeaCard(rejectedCard);
+      const rejectedClaim = await repo.updateIdeaCardConditional(
+        rejectedCard,
+        { state: currentCard.state, updatedAt: currentCard.updatedAt },
+      );
+      if (!rejectedClaim) {
+        throw new ConflictError(
+          "This Content Idea changed while it was being rejected. Refresh and try again.",
+        );
+      }
       rejectedUpdated = true;
-      if (!isFreshReplacement) {
-        await repo.updateIdeaCard(replacementCard);
+      if (!isFreshReplacement && cachedReplacement) {
+        const replacementClaim = await repo.updateIdeaCardConditional(
+          replacementCard,
+          {
+            state: cachedReplacement.state,
+            updatedAt: cachedReplacement.updatedAt,
+          },
+        );
+        if (!replacementClaim) {
+          throw new ConflictError(
+            "The replacement Content Idea changed while it was being selected. Refresh and try again.",
+          );
+        }
         replacementUpdated = true;
       }
-      await repo.updateCommitment(updatedCommitment);
+      const swapped = await repo.updateCommitmentConditional(
+        creatorId,
+        commitment.id,
+        { status: "active", ideaCardId: commitment.ideaCardId },
+        {
+          ideaCardId: replacementCard.id,
+          ideaSnapshot: updatedCommitment.ideaSnapshot,
+          updatedAt: nowIso,
+        },
+      );
+      if (!swapped) {
+        const current = await repo.getCommitment(creatorId, commitment.id);
+        if (!current || current.status !== "active") {
+          throw new DayFinalizedError(
+            "This Commitment is already resolved and cannot be changed.",
+          );
+        }
+        throw new ConflictError(
+          "This Commitment changed while rejecting a Content Idea. Refresh and try again.",
+        );
+      }
       commitmentUpdated = true;
       await repo.insertRejectionEvent(event);
     } catch (error) {
+      let rollbackOwned = true;
       if (commitmentUpdated) {
+        rollbackOwned = false;
         try {
-          await repo.updateCommitment(commitment);
+          const restored = await repo.updateCommitmentConditional(
+            creatorId,
+            commitment.id,
+            { status: "active", ideaCardId: replacementCard.id },
+            {
+              ideaCardId: commitment.ideaCardId,
+              ideaSnapshot: commitment.ideaSnapshot,
+              updatedAt: commitment.updatedAt,
+            },
+          );
+          rollbackOwned = Boolean(restored);
         } catch {
           // Best-effort rollback; the original error is authoritative.
         }
       }
-      if (replacementUpdated && cachedReplacement) {
-        try {
-          await repo.updateIdeaCard(cachedReplacement);
-        } catch {
-          // Best-effort rollback; the original error is authoritative.
+      if (rollbackOwned) {
+        if (replacementUpdated && cachedReplacement) {
+          try {
+            const replacementForRollback: IdeaCard = {
+              ...replacementCard,
+              state: cachedReplacement.state,
+              updatedAt: cachedReplacement.updatedAt,
+            };
+            await repo.updateIdeaCardConditional(replacementForRollback, {
+              state: replacementCard.state,
+              updatedAt: replacementCard.updatedAt,
+            });
+          } catch {
+            // Best-effort rollback; the original error is authoritative.
+          }
         }
-      }
-      if (rejectedUpdated) {
-        try {
-          await repo.updateIdeaCard(currentCard);
-        } catch {
-          // Best-effort rollback; the original error is authoritative.
+        if (rejectedUpdated) {
+          try {
+            await repo.updateIdeaCardConditional(currentCard, {
+              state: rejectedCard.state,
+              updatedAt: rejectedCard.updatedAt,
+            });
+          } catch {
+            // Best-effort rollback; the original error is authoritative.
+          }
         }
-      }
-      if (freshInserted) {
-        try {
-          await repo.deleteIdeaCard(creatorId, replacementCard.id);
-        } catch {
-          // Best-effort rollback; the original error is authoritative.
+        if (freshInserted) {
+          try {
+            await repo.deleteIdeaCard(creatorId, replacementCard.id);
+          } catch {
+            // Best-effort rollback; the original error is authoritative.
+          }
         }
       }
       throw error;
@@ -3534,12 +3803,6 @@ export function createSonderService(deps: SonderServiceDeps) {
       });
       await safeCancelCommitmentReminders(creatorId, commitment.id, resolvedAt);
     } else {
-      const storedTimezone = profile.timezone ?? timezone;
-      if (localDay < localDayString(now, storedTimezone)) {
-        throw new DayFinalizedError(
-          "This Local Day is already finalized and cannot be changed.",
-        );
-      }
       const existingOutcome = await repo.getDayOutcomeForLocalDay(
         creatorId,
         localDay,
@@ -3548,6 +3811,15 @@ export function createSonderService(deps: SonderServiceDeps) {
         throw new DayFinalizedError(
           "This Local Day is already resolved and cannot be changed.",
         );
+      }
+      const targetDeck = await repo.getDeckForLocalDay(creatorId, localDay);
+      if (targetDeck) {
+        const expiresMs = Date.parse(targetDeck.expiresAt);
+        if (!Number.isFinite(expiresMs) || now.getTime() >= expiresMs) {
+          throw new DayFinalizedError(
+            "This Local Day is already finalized and cannot be changed.",
+          );
+        }
       }
       const resolvedAt = now.toISOString();
       await repo.insertDayOutcome({
@@ -3617,12 +3889,21 @@ export function createSonderService(deps: SonderServiceDeps) {
         continue;
       }
 
-      await repo.updateCommitment({
-        ...commitment,
-        status: "missed",
-        resolvedAt: commitment.deadlineAt,
-        updatedAt: finalizedAt,
-      });
+      const claimed = await repo.updateCommitmentConditional(
+        profile.id,
+        commitment.id,
+        { status: "active" },
+        {
+          status: "missed",
+          resolvedAt: commitment.deadlineAt,
+          updatedAt: finalizedAt,
+        },
+      );
+      if (!claimed) {
+        // A concurrent Publish, Skip, Reject, or finalization already moved
+        // this Commitment; never overwrite the winner's resolution.
+        continue;
+      }
       await safeCancelCommitmentReminders(
         profile.id,
         commitment.id,
@@ -3635,11 +3916,14 @@ export function createSonderService(deps: SonderServiceDeps) {
         (card) => card.id === commitment.ideaCardId,
       );
       if (currentCard && currentCard.state !== "missed") {
-        await repo.updateIdeaCard({
-          ...currentCard,
-          state: "missed",
-          updatedAt: finalizedAt,
-        });
+        await repo.updateIdeaCardConditional(
+          {
+            ...currentCard,
+            state: "missed",
+            updatedAt: finalizedAt,
+          },
+          { state: currentCard.state, updatedAt: currentCard.updatedAt },
+        );
       }
 
       if (
@@ -3842,6 +4126,18 @@ export function createSonderService(deps: SonderServiceDeps) {
         const events = eventsByCommitment.get(commitment.id) ?? [];
         const cards = cardsByDeck.get(commitment.deckId);
         for (const event of events) {
+          const rejectedCard = cards?.get(event.rejectedCardId);
+          const rejectedDirection: DirectionSnapshot = {
+            id:
+              rejectedCard?.directionId ||
+              commitment.directionSnapshot.id ||
+              commitment.directionId,
+            name:
+              event.rejectedIdeaSnapshot.directionName ||
+              rejectedCard?.directionName ||
+              commitment.directionSnapshot.name ||
+              commitment.ideaSnapshot.directionName,
+          };
           const replacementCard = cards?.get(event.replacementCardId);
           const replacementIdeaSnapshot = replacementCard
             ? ideaSnapshotFromCard(replacementCard)
@@ -3860,6 +4156,7 @@ export function createSonderService(deps: SonderServiceDeps) {
             rejectedCardId: event.rejectedCardId,
             replacementCardId: event.replacementCardId,
             rejectedIdeaSnapshot: event.rejectedIdeaSnapshot,
+            rejectedDirection,
             replacementIdeaSnapshot,
             replacementDirection,
             createdAt: event.createdAt,

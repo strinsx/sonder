@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ConflictError,
   QuotaExhaustedError,
   TransientGenerationError,
   ValidationError,
@@ -321,6 +322,24 @@ describe("Completing onboarding and Weekly Quota persistence", () => {
     expect(await service.getProfile(ALICE.id)).toEqual(completed);
     expect(await service.isOnboardingComplete(ALICE.id)).toBe(true);
     expect(await service.assertCanGenerateDeck(ALICE.id)).toEqual(active);
+  });
+
+  it("rejects completing onboarding again and preserves original completion metadata", async () => {
+    const { service, setNow } = createTestService({
+      now: new Date("2026-01-15T23:30:00.000Z"),
+    });
+    await seedOnboardingAnswers(service);
+    await service.approveDirections(ALICE.id, PROPOSED.slice(0, 3));
+    const completed = await service.completeOnboarding(ALICE.id, {
+      quota: 5,
+      timezone: "Asia/Tokyo",
+    });
+
+    setNow(new Date("2026-02-01T12:00:00.000Z"));
+    await expect(
+      service.completeOnboarding(ALICE.id, { quota: 2, timezone: "UTC" }),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(await service.getProfile(ALICE.id)).toEqual(completed);
   });
 
   it("rejects completion when active Content Directions are not 3-5", async () => {

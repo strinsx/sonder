@@ -325,6 +325,7 @@ describe("Content Journal read model", () => {
         format: card.format,
         platform: card.platform,
       },
+      rejectedDirection: commitment.directionSnapshot,
       replacementIdeaSnapshot: firstReplacement,
       replacementDirection: commitment.directionSnapshot,
       createdAt: "2026-01-15T10:30:00.000Z",
@@ -332,6 +333,7 @@ describe("Content Journal read model", () => {
     expect(row.rejections[1]).toMatchObject({
       commitmentId: commitment.id,
       rejectedIdeaSnapshot: firstReplacement,
+      rejectedDirection: commitment.directionSnapshot,
       replacementIdeaSnapshot: secondReplacement,
       replacementDirection: commitment.directionSnapshot,
       createdAt: "2026-01-15T10:45:00.000Z",
@@ -386,6 +388,10 @@ describe("Content Journal read model", () => {
       ideaSnapshot: {
         directionName: originalIdeaDirectionName,
       },
+    });
+    expect(row.rejections[0].rejectedDirection).toEqual({
+      id: commitment.directionId,
+      name: originalDirectionName,
     });
     expect(row.rejections[0].replacementDirection).toEqual({
       id: commitment.directionId,
@@ -565,21 +571,19 @@ describe("Content Journal read model", () => {
     ).resolves.toEqual([]);
     await expect(repo.listRejectionEvents(BOB.id)).resolves.toEqual([]);
 
-    await repo.insertDayOutcome({
-      id: "range-day-outcome",
-      creatorId: ALICE.id,
-      localDay: "2026-01-16",
-      outcome: "skipped",
-      outcomeAt: "2026-01-16T11:00:00.000Z",
+    setNow(new Date("2026-01-16T11:00:00.000Z"));
+    const skipped = await service.skipDay(ALICE.id, {
+      timezone: "UTC",
       commitmentId: second.commitment.id,
-      createdAt: "2026-01-16T11:00:00.000Z",
     });
     await expect(
       repo.listDayOutcomes(ALICE.id, {
         fromLocalDay: "2026-01-16",
         toLocalDay: "2026-01-16",
       }),
-    ).resolves.toMatchObject([{ id: "range-day-outcome", localDay: "2026-01-16" }]);
+    ).resolves.toMatchObject([
+      { id: skipped.dayOutcome?.id, localDay: "2026-01-16" },
+    ]);
     await expect(repo.listDayOutcomes(BOB.id)).resolves.toEqual([]);
   });
 });

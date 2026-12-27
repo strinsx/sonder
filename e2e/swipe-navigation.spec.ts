@@ -113,6 +113,9 @@ test("swipe navigation moves between cards, records no judgment, and resumes at 
   await completeOnboarding(page);
 
   await expect(page.getByTestId("today-start-state")).toBeVisible();
+  await expect(page.getByTestId("today-start-state")).toContainText(
+    "up to 20 Content Ideas",
+  );
   await page.getByTestId("today-start").click();
   await expect(page.getByTestId("today-deck")).toBeVisible({
     timeout: 20_000,

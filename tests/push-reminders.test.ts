@@ -13,13 +13,13 @@ const ALICE = {
 };
 
 const DEVICE_A = {
-  endpoint: "https://push.example.test/subscriptions/device-a",
-  keys: { p256dh: "p256dh-a", auth: "auth-a" },
+  endpoint: "https://fcm.googleapis.com/fcm/send/device-a",
+  keys: { p256dh: "BBITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFE", auth: "ERITFBUWFxgZGhscHR4fIA" },
 };
 
 const DEVICE_B = {
-  endpoint: "https://push.example.test/subscriptions/device-b",
-  keys: { p256dh: "p256dh-b", auth: "auth-b" },
+  endpoint: "https://updates.push.services.mozilla.com/wpush/v2/device-b",
+  keys: { p256dh: "BCAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8", auth: "HyAhIiMkJSYnKCkqKywtLg" },
 };
 
 const PROPOSED: ContentDirectionDraft[] = [
@@ -202,6 +202,28 @@ describe("Push reminders for Commitments", () => {
     }
   });
 
+  it("skips the three-hour reminder when Locking within the final three hours before the Deadline", async () => {
+    const { service, push, repo } = createTestService({
+      now: new Date("2026-01-15T22:00:00.000Z"),
+    });
+    await seedOnboarding(service);
+    await subscribe(service);
+
+    const { locked } = await startDeckAndLock(service);
+    const commitmentId = locked.commitment!.id;
+    expect(locked.commitment!.deadlineAt).toBe("2026-01-16T00:00:00.000Z");
+
+    const reminders = await repo.listCommitmentReminders(ALICE.id, {
+      commitmentId,
+    });
+    expect(reminders.map((item) => item.kind)).toEqual(["start"]);
+
+    await service.runScheduledJobs(new Date("2026-01-15T23:00:00.000Z"));
+    expect(push.sent.filter((item) => item.kind === "three_hour")).toHaveLength(
+      0,
+    );
+  });
+
   it("sends the three-hour reminder only inside the window before the stored Deadline and exactly once", async () => {
     const { service, push, repo } = createTestService();
     await seedOnboarding(service);
@@ -359,6 +381,132 @@ describe("Push reminders for Commitments", () => {
     expect(second).toHaveLength(1);
     expect(second[0].commitmentId).toBe(commitmentId);
     expect(second[0].payload.body).toContain(afterReject!.ideaSnapshot.hook);
+  });
+
+  it("marks reminders failed after permanent push failures and does not retry them", async () => {
+    const push = new FakePushProvider();
+    const { service, repo } = createTestService({ push });
+    await seedOnboarding(service);
+    await subscribe(service);
+    push.queue({ ok: false, transient: false, statusCode: 400 });
+
+    const { locked } = await startDeckAndLock(service);
+    const commitmentId = locked.commitment!.id;
+    const startReminder = (
+      await repo.listCommitmentReminders(ALICE.id, {
+        commitmentId,
+        kind: "start",
+      })
+    )[0];
+    expect(startReminder.status).toBe("failed");
+
+    const later = await service.runScheduledJobs(
+      new Date("2026-01-15T10:05:00.000Z"),
+    );
+    expect(later.reminders?.remindersSent).toBe(0);
+    expect(
+      (
+        await repo.listCommitmentReminders(ALICE.id, {
+          commitmentId,
+          kind: "start",
+        })
+      )[0].status,
+    ).toBe("failed");
+    expect(push.attempts).toHaveLength(1);
+  });
+
+  it("claims each due reminder atomically so concurrent dispatches send only once", async () => {
+    const push = new FakePushProvider();
+    const { service, repo, setNow } = createTestService({ push });
+    await seedOnboarding(service);
+    await subscribe(service);
+    await startDeckAndLock(service);
+
+    const originalSend = push.send.bind(push);
+    let signalEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = false;
+    push.send = async (subscription, payload) => {
+      if (!blocked) {
+        blocked = true;
+        signalEntered();
+        await gate;
+      }
+      return originalSend(subscription, payload);
+    };
+
+    setNow(new Date("2026-01-15T21:00:00.000Z"));
+    const dueAt = new Date("2026-01-15T21:00:00.000Z");
+    const first = service.runScheduledJobs(dueAt);
+    await entered;
+    const second = await service.runScheduledJobs(
+      new Date("2026-01-15T21:00:01.000Z"),
+    );
+    expect(second.reminders?.remindersSent).toBe(0);
+    release();
+    const firstResult = await first;
+    expect(firstResult.reminders?.remindersSent).toBe(1);
+    expect(
+      push.sent.filter((item) => item.kind === "three_hour"),
+    ).toHaveLength(1);
+    const reminder = (
+      await repo.listCommitmentReminders(ALICE.id, { kind: "three_hour" })
+    )[0];
+    expect(reminder.status).toBe("sent");
+  });
+
+  it("never overwrites a cancellation that resolves the Commitment while delivery is in flight", async () => {
+    const push = new FakePushProvider();
+    const { service, repo } = createTestService({ push });
+    await seedOnboarding(service);
+    await subscribe(service);
+
+    const originalSend = push.send.bind(push);
+    let signalEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = false;
+    push.send = async (subscription, payload) => {
+      if (!blocked) {
+        blocked = true;
+        signalEntered();
+        await gate;
+      }
+      return originalSend(subscription, payload);
+    };
+
+    const locking = startDeckAndLock(service);
+    await entered;
+    const commitment = (await repo.listCommitments(ALICE.id, {
+      status: "active",
+    }))[0];
+    expect(commitment).toBeDefined();
+    await service.publishCommitment(ALICE.id, {
+      commitmentId: commitment.id,
+    });
+    release();
+    await locking;
+
+    const reminders = await repo.listCommitmentReminders(ALICE.id, {
+      commitmentId: commitment.id,
+    });
+    expect(reminders.find((item) => item.kind === "start")?.status).toBe(
+      "cancelled",
+    );
+    expect((await repo.getCommitment(ALICE.id, commitment.id))?.status).toBe(
+      "published",
+    );
   });
 
   it("prunes expired subscriptions and retries transient failures", async () => {
