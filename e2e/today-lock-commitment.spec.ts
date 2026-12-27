@@ -184,6 +184,28 @@ test("long-press Locks a Content Idea with a persistent Deadline timer and disab
   const dialogTimer = page.getByTestId("commitment-dialog-countdown");
   await expect(dialogTimer).toHaveText(/\d{2}:\d{2}:\d{2}/);
 
+  // Arrow keys never navigate the Deck behind the open Commitment dialog.
+  const positionDuringDialog = await position.innerText();
+  const dialogNavigationPosts: string[] = [];
+  const trackDialogNavigation = (request: {
+    method: () => string;
+    url: () => string;
+  }) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/today"
+    ) {
+      dialogNavigationPosts.push(request.url());
+    }
+  };
+  page.on("request", trackDialogNavigation);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  expect(dialogNavigationPosts).toEqual([]);
+  await expect(position).toHaveText(positionDuringDialog);
+  page.off("request", trackDialogNavigation);
+
   // The Commitment dialog is dismissible and leaves a persistent timer.
   await page.getByTestId("commitment-dialog-dismiss").click();
   await expect(dialog).toBeHidden();
